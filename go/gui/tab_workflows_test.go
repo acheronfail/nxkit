@@ -109,7 +109,7 @@ func TestPayloadInjectorEmptyStateAndUSBStatus(t *testing.T) {
 		payloadConnectionText(true, nil),
 		payloadConnectionText(false, errors.New("USB unavailable")),
 	} {
-		tab.setConnectionStatus(status)
+		tab.setConnectionStatus(status, false)
 		requireTabLabel(t, tab.content, status)
 	}
 	source := filepath.Join(t.TempDir(), "sample.BIN")

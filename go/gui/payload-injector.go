@@ -22,6 +22,7 @@ import (
 const (
 	payloadDirectoryWatchInterval = 1 * time.Second
 	payloadListMaxHeight          = 224
+	payloadCheckingStatus         = "Checking for a Switch…"
 )
 
 var (
@@ -49,7 +50,7 @@ type payloadDownloadOption struct {
 type payloadInjectorTab struct {
 	content             fyne.CanvasObject
 	reload              func()
-	setConnectionStatus func(string)
+	setConnectionStatus func(string, bool)
 	watchMu             sync.Mutex
 	watchStop           chan struct{}
 }
@@ -110,7 +111,8 @@ func newPayloadInjectorTab() *payloadInjectorTab {
 func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(string))) *payloadInjectorTab {
 	var reloadPaths func()
 	var content *fyne.Container
-	connection := widget.NewLabelWithStyle("Checking for a Switch…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	connectionLabel := widget.NewLabelWithStyle(payloadCheckingStatus, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	connection, setConnectionStatus := newActivityStatus(connectionLabel)
 	addPayload := func() {
 		chooseFile("Add a payload", []nativeFileFilter{
 			extensionFilter("Payload files", ".bin"),
@@ -236,9 +238,13 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 	reloadPaths()
 	nxkitApp.Lifecycle().SetOnEnteredForeground(reloadPaths)
 	return &payloadInjectorTab{
-		content:             content,
-		reload:              reloadPaths,
-		setConnectionStatus: connection.SetText,
+		content: content,
+		reload:  reloadPaths,
+		setConnectionStatus: func(message string, busy bool) {
+			if setConnectionStatus(message, busy) {
+				content.Refresh()
+			}
+		},
 	}
 }
 
@@ -250,7 +256,7 @@ func (t *payloadInjectorTab) startWatching() {
 		return
 	}
 	t.reload()
-	t.setConnectionStatus("Checking for a Switch…")
+	t.setConnectionStatus(payloadCheckingStatus, true)
 	stop := make(chan struct{})
 	t.watchStop = stop
 	update := func(f func()) {
@@ -264,7 +270,7 @@ func (t *payloadInjectorTab) startWatching() {
 	}
 	go watchPayloadDirectory(stop, func() { update(t.reload) })
 	go watchPayloadConnection(stop, func(status string) {
-		update(func() { t.setConnectionStatus(status) })
+		update(func() { t.setConnectionStatus(status, false) })
 	})
 }
 
@@ -277,6 +283,7 @@ func (t *payloadInjectorTab) stopWatching() {
 	}
 	close(t.watchStop)
 	t.watchStop = nil
+	t.setConnectionStatus(payloadCheckingStatus, false)
 }
 
 func watchPayloadDirectory(stop <-chan struct{}, onChanged func()) {

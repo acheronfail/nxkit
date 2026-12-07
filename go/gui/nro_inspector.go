@@ -22,7 +22,7 @@ type nroInspector struct {
 	pane                      *fileToolPane
 	current                   nroInspection
 	busy                      bool
-	status                    *widget.Label
+	updateStatus              func(string, bool) bool
 	summary, browserSlot      *fyne.Container
 	browser                   *nroRomFSBrowser
 	choose, browse, forwarder *widget.Button
@@ -32,8 +32,8 @@ func newNROInspector(deps toolsTabDependencies) *fileToolPane {
 	v := &nroInspector{deps: deps, pane: &fileToolPane{
 		title: "Inspect NRO", description: "Preview a homebrew app and browse its embedded files.",
 	}}
-	v.status = toolText("")
-	v.status.Hide()
+	status, setStatus := newActivityStatus(toolText(""))
+	v.updateStatus = setStatus
 	v.browserSlot = container.NewStack()
 	v.browserSlot.Hide()
 	v.choose = widget.NewButtonWithIcon("Choose NRO…", theme.FileIcon(), func() {
@@ -64,7 +64,7 @@ func newNROInspector(deps toolsTabDependencies) *fileToolPane {
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), v.browse, v.forwarder)
 	v.summary = newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
 		dropHint, container.NewHBox(v.choose), details, actions))
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), v.status, v.summary, v.browserSlot)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), status, v.summary, v.browserSlot)
 	v.pane.toolDropTarget = newToolDropTarget(body, v.pick)
 	v.pane.onInvalid = func(message string) {
 		v.setStatus(message)
@@ -121,8 +121,7 @@ func nroMetadataValue(text string) string {
 }
 
 func (v *nroInspector) setStatus(message string) {
-	v.status.SetText(message)
-	setToolVisible(v.status, message != "")
+	v.updateStatus(message, v.busy)
 }
 
 func (v *nroInspector) refresh() { v.pane.refresh() }

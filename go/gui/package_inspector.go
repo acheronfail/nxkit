@@ -50,11 +50,8 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	filters := []nativeFileFilter{extensionFilter("Switch packages or first parts", extensions...)}
 	source := newPathLabel("")
 	sizes, titles, warnings := toolText(""), toolText(""), toolText("")
-	status, hashes, comparison := toolText(""), toolText(""), toolText("")
-	setStatus := func(text string) {
-		status.SetText(text)
-		setToolVisible(status, text != "")
-	}
+	status, setStatus := newActivityStatus(toolText(""))
+	hashes, comparison := toolText(""), toolText("")
 	v.partitions = widget.NewSelect(nil, func(string) { v.filter() })
 	v.search = widget.NewEntry()
 	v.search.SetPlaceHolder("Search entries")
@@ -105,7 +102,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		ctx, cancel := context.WithCancel(context.Background())
 		job := &fileToolJob{phase: toolRunning, inputName: name, progress: label, cancel: cancel}
 		pane.job = job
-		setStatus(label + "…")
+		setStatus(label+"…", true)
 		pane.refresh()
 		if pane.showFeedback != nil {
 			pane.showFeedback()
@@ -117,13 +114,13 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 				switch {
 				case errors.Is(err, context.Canceled):
 					job.phase = toolCanceled
-					setStatus("Canceled.")
+					setStatus("Canceled.", false)
 				case err != nil:
 					job.phase = toolFailed
-					setStatus("Couldn’t finish. " + err.Error())
+					setStatus("Couldn’t finish. "+err.Error(), false)
 				default:
 					job.phase = toolComplete
-					setStatus("")
+					setStatus("", false)
 					if finish != nil {
 						finish()
 					}
@@ -174,7 +171,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		if job := pane.job; job.running() {
 			job.phase = toolCanceling
 			job.cancel()
-			setStatus("Canceling…")
+			setStatus("Canceling…", true)
 			pane.refresh()
 		}
 	})
@@ -198,7 +195,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 				}
 				defer image.Close()
 				err = image.Export(ctx, entry, destination)
-				return func() { setStatus("Saved " + filepath.Base(destination)) }, err
+				return func() { setStatus("Saved "+filepath.Base(destination), false) }, err
 			})
 		})
 	})
@@ -267,7 +264,10 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose, folder), status, cancel)), details,
 	)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
-	pane.onInvalid = func(text string) { setStatus(text); pane.refresh() }
+	pane.onInvalid = func(text string) {
+		setStatus(text, pane.job.running())
+		pane.refresh()
+	}
 	pane.refresh = func() {
 		loaded, busy := v.image != nil, pane.job.running()
 		setToolVisible(dropHint, !loaded && !busy)

@@ -93,14 +93,11 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 	iconSource := widget.NewLabel("Choose a local image or use the icon from an NRO file.")
 	iconSource.Wrapping = fyne.TextWrapWord
 
-	status := widget.NewLabel("")
-	status.Wrapping = fyne.TextWrapWord
-	status.Hide()
+	status, updateStatus := newActivityStatus(toolText(""))
 	var body *fyne.Container
 	saving := false
 	setStatus := func(message string) {
-		status.SetText(message)
-		setToolVisible(status, message != "")
+		updateStatus(message, false)
 		body.Refresh()
 	}
 	var savedPath string
@@ -328,7 +325,8 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 				return
 			}
 			showOutput.Hide()
-			setStatus("Generating " + filepath.Base(outPath) + "…")
+			updateStatus("Generating "+filepath.Base(outPath)+"…", true)
+			body.Refresh()
 			opt.OutPath = outPath
 			go func() {
 				path, cleanup, err := writeForwarderIcon(icon)

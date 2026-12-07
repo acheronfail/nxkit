@@ -107,7 +107,8 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 	session := t.session
 	directory := initial
 	location := newPathLabel("/" + directory)
-	feedback := toolText("")
+	feedback, setFeedback := newActivityStatus(toolText(""))
+	var body *fyne.Container
 	var listing []string
 	var revision uint64
 	var opened *dialog.CustomDialog
@@ -117,7 +118,9 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 			return
 		}
 		if err := session.BrowseFolders(folder); err != nil {
-			setLabel(feedback, err.Error())
+			if setFeedback(err.Error(), false) {
+				body.Refresh()
+			}
 			return
 		}
 		directory = folder
@@ -157,11 +160,14 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 	space := canvas.NewRectangle(color.Transparent)
 	space.SetMinSize(fyne.NewSize(1, 210))
 	confirmation := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), cancel, use)
-	body := container.NewBorder(container.NewVBox(container.NewBorder(nil, nil, up, nil, location), feedback),
+	body = container.NewBorder(container.NewVBox(container.NewBorder(nil, nil, up, nil, location), feedback),
 		switchFooter(confirmation, enter), nil, nil, container.NewStack(space, list))
 	opened = dialog.NewCustomWithoutButtons("Choose an SD folder", body, mainWindow)
 	opened.Resize(fyne.NewSize(min(520, mainWindow.Canvas().Size().Width-12), 350))
-	opened.SetOnClosed(func() { t.folderBrowser = nil })
+	opened.SetOnClosed(func() {
+		t.folderBrowser = nil
+		setFeedback("", false)
+	})
 	t.folderBrowser = func(s switchlink.Snapshot) {
 		setLabel(location, "/"+directory)
 		connected := t.session == session && s.Connected
@@ -178,7 +184,9 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 		case message == "" && len(s.Folders.Names) == 0:
 			message = "No subfolders"
 		}
-		setLabel(feedback, message)
+		if setFeedback(message, t.session == session && (!connected || s.Folders.Pending)) {
+			body.Refresh()
+		}
 		if connected && !s.Folders.Pending && revision != s.Folders.Revision {
 			revision = s.Folders.Revision
 			listing = s.Folders.Names

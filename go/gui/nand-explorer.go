@@ -114,11 +114,9 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 	var operationRunning bool
 	var refreshPageControls func()
 	content := container.NewStack()
-	status := toolText("")
-	status.Hide()
+	status, updateStatus := newActivityStatus(toolText(""))
 	setStatus := func(text string) {
-		status.SetText(text)
-		setToolVisible(status, text != "")
+		updateStatus(text, false)
 		content.Refresh()
 	}
 	setPage := func(page fyne.CanvasObject) {
@@ -137,7 +135,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		}
 		operationRunning = true
 		updateControls()
-		setStatus(pending)
+		updateStatus(pending, true)
+		content.Refresh()
 		go func() {
 			err := work()
 			deps.updateUI(func() {
@@ -683,7 +682,9 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 						done := copied
 						deps.updateUI(func() {
 							copyProgress.SetValue(float64(done) / float64(max(1, total)))
-							status.SetText("Copying " + filepath.Base(name) + " into " + folder + "…")
+							if updateStatus("Copying "+filepath.Base(name)+" into "+folder+"…", false) {
+								content.Refresh()
+							}
 						})
 					}); err != nil {
 						return err

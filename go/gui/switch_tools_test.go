@@ -145,6 +145,45 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	checkDisabled(search, refresh, choosePackage, chooseFile, update, chooseFolder, sd, internal)
 }
 
+func TestInstallPackageSpaceCheckShowsActivityWhilePending(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools, _, install, _ := newSwitchTools(defaultToolsTabDependencies())
+	window := test.NewTempWindow(t, container.NewVScroll(install.region))
+	window.Resize(fyne.NewSize(420, 600))
+	s := switchlink.Snapshot{Transport: "USB", Connected: true}
+	s.Device.Storage = true
+	s.Inspection = switchlink.PackageInspection{Revision: 1, Pending: true}
+
+	checkActivity := func(want bool) {
+		t.Helper()
+		for _, render := range tools.render {
+			render(s)
+		}
+		var activities int
+		visitTabWidgets(install.region, func(object fyne.CanvasObject) {
+			if activity, ok := object.(*widget.Activity); ok {
+				activities++
+				require.Positive(t, activity.Size().Width)
+				require.Positive(t, activity.Size().Height)
+			}
+		})
+		if want {
+			requireTabLabel(t, install.region, "Checking how much space this package needs…")
+			require.Equal(t, 1, activities)
+		} else {
+			require.Zero(t, activities)
+		}
+	}
+
+	checkActivity(true)
+	s.Inspection.Pending = false
+	checkActivity(false)
+	s.Inspection.Pending = true
+	checkActivity(true)
+	s.Transport, s.Connected = "", false
+	checkActivity(false)
+}
+
 func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
 	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
