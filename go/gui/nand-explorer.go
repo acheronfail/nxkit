@@ -83,7 +83,6 @@ type nandFileListRow struct {
 	hasDragged  bool
 	open        *widget.Button
 	onSelect    func()
-	onOpenDir   func(string)
 	onDragMove  func(string, fyne.Position)
 	onDragEnd   func(string, fyne.Position)
 }
@@ -892,7 +891,6 @@ func newNandFileListRow(
 		selected:   selected,
 		readOnly:   readOnly,
 		onSelect:   onSelect,
-		onOpenDir:  onOpenDir,
 		onDragMove: onDragMove,
 		onDragEnd:  onDragEnd,
 	}
@@ -907,14 +905,6 @@ func (r *nandFileListRow) Tapped(_ *fyne.PointEvent) {
 	if r.onSelect != nil {
 		r.onSelect()
 	}
-}
-
-func (r *nandFileListRow) DoubleTapped(event *fyne.PointEvent) {
-	if r.open != nil && !r.open.Disabled() && r.onOpenDir != nil {
-		r.onOpenDir(r.node.path)
-		return
-	}
-	r.Tapped(event)
 }
 
 func (r *nandFileListRow) Dragged(event *fyne.DragEvent) {
