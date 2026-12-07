@@ -95,7 +95,7 @@ jobs:
             os: ubuntu-latest
             artifact-path: go/dist/nxkit-linux-amd64.zip
           - target: macos-arm64
-            os: macos-latest
+            os: macos-15
             artifact-path: go/dist/NXKit-macos-arm64.app.tar.gz
           - target: macos-amd64
             os: macos-15-intel
