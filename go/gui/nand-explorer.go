@@ -37,14 +37,14 @@ type nxPartitionInfo struct {
 }
 
 var nxPartitions = map[string]nxPartitionInfo{
-	"98109e25-64e2-4c95-8a77-414916f5bceb": {format: "unknown", bisKeyID: 0, hasBISKeyID: true, magicOffset: 0, magicBytes: []byte("CAL0")},
+	"98109e25-64e2-4c95-8a77-414916f5bceb": {format: "cal0", bisKeyID: 0, hasBISKeyID: true, magicOffset: 0, magicBytes: []byte("CAL0")},
 	"f3056aec-5449-494c-9f2c-5fdcb75b6e6e": {format: "fat12", bisKeyID: 0, hasBISKeyID: true, magicOffset: 0x2b, magicBytes: []byte("NO NAME")},
-	"5365de36-911b-4bb4-8ff9-aa1ebcd73990": {format: "unknown"},
-	"8455717b-bd2b-4162-8454-91695218fc38": {format: "unknown"},
-	"8ed6c9a6-9c48-490b-bbeb-001d17a4c0f7": {format: "unknown"},
-	"5e99751c-56c9-47cc-aa30-b65039888917": {format: "unknown"},
-	"c447d9a2-24b7-468a-98c8-595cd077165a": {format: "unknown"},
-	"9586e1a1-3aa2-4c90-91b3-2f4a5195b4d2": {format: "unknown"},
+	"5365de36-911b-4bb4-8ff9-aa1ebcd73990": {format: "bcpkg2"},
+	"8455717b-bd2b-4162-8454-91695218fc38": {format: "bcpkg2"},
+	"8ed6c9a6-9c48-490b-bbeb-001d17a4c0f7": {format: "bcpkg2"},
+	"5e99751c-56c9-47cc-aa30-b65039888917": {format: "bcpkg2"},
+	"c447d9a2-24b7-468a-98c8-595cd077165a": {format: "bcpkg2"},
+	"9586e1a1-3aa2-4c90-91b3-2f4a5195b4d2": {format: "bcpkg2"},
 	"a44f9f6b-4ed3-441f-a34a-56aaa136bc6a": {format: "fat32", bisKeyID: 1, hasBISKeyID: true, magicOffset: 0x47, magicBytes: []byte("NO NAME")},
 	"acb0cdf0-4f72-432d-aa0d-5388c733b224": {format: "fat32", bisKeyID: 2, hasBISKeyID: true, magicOffset: 0x47, magicBytes: []byte("NO NAME")},
 	"2b777f63-e842-47af-94c4-25a7f18b2280": {format: "fat32", bisKeyID: 3, hasBISKeyID: true, magicOffset: 0x47, magicBytes: []byte("NO NAME")},
@@ -156,6 +156,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 	}
 
 	var showStart, showPartitions, showFiles func()
+	var showInspection func(*gpt.Partition, nandPartitionInspection)
 	closeDump := func() {
 		if operationRunning || model.raw == nil {
 			return
@@ -271,7 +272,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		model.fs = nil
 		model.invalidateAll()
 		registerWindowDropHandler(windowDropHandlerNAND, nil)
-		var browseButtons []*widget.Button
+		var partitionButtons []*widget.Button
 		partitions := container.New(layout.NewCustomPaddedVBoxLayout(controlGap))
 		other := container.NewVBox()
 		for _, part := range model.table.Partitions {
@@ -280,7 +281,26 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			}
 			info := nxPartitionInfoFor(part)
 			if !isMountablePartition(info) {
-				other.Add(widget.NewLabel(part.Name + "  ·  " + formatBytes(int64(part.Size))))
+				if info.format != "cal0" && info.format != "bcpkg2" {
+					other.Add(newNandPartitionRow(part.Name, formatBytes(int64(part.Size)), nil))
+					continue
+				}
+				inspect := widget.NewButton("Inspect", func() {
+					keyset := state.Keys
+					var inspection nandPartitionInspection
+					runOperation("Inspecting "+part.Name+"…", "Couldn’t inspect "+part.Name+".", func() error {
+						var err error
+						inspection, err = inspectNandPartition(model.raw, part, keyset)
+						return err
+					}, func(err error) {
+						if err == nil {
+							showInspection(part, inspection)
+						}
+					})
+				})
+				partitionButtons = append(partitionButtons, inspect)
+				description := strings.ToUpper(info.format) + "  ·  " + formatBytes(int64(part.Size))
+				other.Add(newNandPartitionRow(part.Name, description, inspect))
 				continue
 			}
 			browse := widget.NewButton("Browse", func() {
@@ -298,14 +318,11 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 					}
 				})
 			})
-			name := widget.NewLabelWithStyle(part.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-			name.Truncation = fyne.TextTruncateEllipsis
-			description := widget.NewLabel(strings.ToUpper(info.format) + "  ·  " + formatBytes(int64(part.Size)))
-			row := container.NewBorder(nil, nil, nil, container.NewCenter(browse), container.NewVBox(name, description))
-			partitions.Add(newSectionPanel(row))
-			browseButtons = append(browseButtons, browse)
+			description := strings.ToUpper(info.format) + "  ·  " + formatBytes(int64(part.Size))
+			partitions.Add(newSectionPanel(newNandPartitionRow(part.Name, description, browse)))
+			partitionButtons = append(partitionButtons, browse)
 		}
-		if len(browseButtons) == 0 {
+		if len(partitions.Objects) == 0 {
 			partitions.Add(toolText("This dump has no browsable partitions."))
 		}
 		if len(other.Objects) > 0 {
@@ -351,8 +368,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		repair.Importance = widget.DangerImportance
 		repair.Hide()
 		refreshPageControls = func() {
-			for _, browse := range browseButtons {
-				setToolEnabled(browse, !operationRunning)
+			for _, button := range partitionButtons {
+				setToolEnabled(button, !operationRunning)
 			}
 			setToolEnabled(closeButton, !operationRunning)
 			setToolEnabled(verify, !operationRunning)
@@ -365,6 +382,124 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			nil, nil, nil, container.NewVScroll(
 				container.New(layout.NewCustomPaddedLayout(1, 1, 2, 7), partitions)),
 		))
+		updateControls()
+	}
+
+	showInspection = func(part *gpt.Partition, inspection nandPartitionInspection) {
+		back := widget.NewButtonWithIcon("Partitions", theme.NavigateBackIcon(), showPartitions)
+		var page fyne.CanvasObject
+		buttons := []*widget.Button{back, closeButton}
+		stem := filepath.Base(part.Name)
+		if !filepath.IsLocal(stem) || stem == "." {
+			stem = fmt.Sprintf("partition-%d", part.Index)
+		}
+		export := func(label, filename string, source *io.SectionReader) *widget.Button {
+			button := widget.NewButton(label+"…", func() {
+				deps.saveFile(label, filename, nil, func(destination string) {
+					if content.Objects[0] != page {
+						return
+					}
+					runOperation("Exporting "+part.Name+"…", "Export failed.", func() error {
+						return exportNandPartition(model.raw, source, destination)
+					}, func(err error) {
+						if err == nil {
+							setStatus("Saved " + destination)
+						}
+					})
+				})
+			})
+			buttons = append(buttons, button)
+			return button
+		}
+		restore := func(label string, wholePartition bool) *widget.Button {
+			button := widget.NewButton(label+"…", func() {
+				deps.chooseFile(label, nil, func(source string) {
+					if content.Objects[0] != page || operationRunning {
+						return
+					}
+					message := fmt.Sprintf("Use %s to overwrite data in %s in the open dump? Use a backup made for this partition on the same console.", filepath.Base(source), part.Name)
+					if wholePartition && inspection.imageLabel == "CAL0" {
+						message += " The raw backup must use the same on-disk encryption as the dump."
+					}
+					confirm := dialog.NewConfirm(label, message, func(ok bool) {
+						if !ok || content.Objects[0] != page || model.readOnly {
+							return
+						}
+						keyset := state.Keys
+						var updated nandPartitionInspection
+						var inspectionErr error
+						runOperation("Restoring "+part.Name+"…", "Restore failed.", func() error {
+							if err := restoreNandPartition(model.raw, part, keyset, source, wholePartition); err != nil {
+								return err
+							}
+							updated, inspectionErr = inspectNandPartition(model.raw, part, keyset)
+							return nil
+						}, func(err error) {
+							if err != nil {
+								return
+							}
+							if inspectionErr != nil {
+								setStatus("Restored " + part.Name + ". Couldn’t refresh inspection. " + inspectionErr.Error())
+								return
+							}
+							showInspection(part, updated)
+							setStatus("Restored " + part.Name + ".")
+						})
+					}, mainWindow)
+					confirm.SetDismissText("Cancel")
+					confirm.SetConfirmText("Restore")
+					confirm.SetConfirmImportance(widget.DangerImportance)
+					confirm.Show()
+				})
+			})
+			button.Importance = widget.DangerImportance
+			buttons = append(buttons, button)
+			return button
+		}
+
+		rawActions := container.NewHBox(export("Export raw partition", stem+".bin", inspection.raw))
+		imageActions := container.NewHBox()
+		if inspection.image != nil {
+			imageActions.Add(export("Export "+inspection.imageLabel, stem+"."+inspection.imageSuffix+".bin", inspection.image))
+		}
+		if !model.readOnly {
+			rawActions.Add(restore("Restore raw partition", true))
+			imageActions.Add(restore("Restore "+inspection.imageLabel, false))
+		}
+		_, start, size := inspection.raw.Outer()
+		overview := nandInspectionSection{title: "Partition", fields: []nandInspectionField{
+			{"Format", strings.ToUpper(nxPartitionInfoFor(part).format)},
+			{"Size", nandInspectionSize(size)},
+			{"Offset in dump", fmt.Sprintf("0x%X", start)},
+			{"LBA range", fmt.Sprintf("%d – %d", part.Start, part.End)},
+			{"Type GUID", string(part.Type)},
+		}}
+		details := container.New(layout.NewCustomPaddedVBoxLayout(panelGap))
+		for _, section := range inspection.sections {
+			details.Add(newNandInspectionPanel(section))
+		}
+		filesTitle := "Export and restore"
+		if model.readOnly {
+			filesTitle = "Export"
+		}
+		files := container.NewVBox(newSectionHeading(filesTitle), rawActions)
+		if len(imageActions.Objects) > 0 {
+			files.Add(imageActions)
+		}
+		if inspection.imageLabel == "CAL0" {
+			files.Add(toolText("CAL0 exports can contain console-specific identifiers and credentials."))
+		}
+		details.Add(newSectionPanel(files))
+		details.Add(newNandInspectionPanel(overview))
+		refreshPageControls = func() {
+			for _, button := range buttons {
+				setToolEnabled(button, !operationRunning)
+			}
+		}
+		top := container.NewVBox(dumpHeader(), container.NewBorder(nil, nil, back, nil, newNandPartitionName(part.Name)))
+		page = container.NewBorder(top, nil, nil, nil, container.NewVScroll(
+			container.New(layout.NewCustomPaddedLayout(1, 1, 2, 7), details)))
+		setPage(page)
 		updateControls()
 	}
 
@@ -702,6 +837,43 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 	})
 	showStart()
 	return content
+}
+
+func newNandPartitionName(name string) *widget.Label {
+	label := widget.NewLabelWithStyle(name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	label.Truncation = fyne.TextTruncateEllipsis
+	return label
+}
+
+func newNandPartitionRow(name, description string, action fyne.CanvasObject) *fyne.Container {
+	label := widget.NewLabel(description)
+	label.Truncation = fyne.TextTruncateEllipsis
+	if action != nil {
+		action = container.NewCenter(action)
+	}
+	return container.NewBorder(nil, nil, nil, action, container.NewVBox(newNandPartitionName(name), label))
+}
+
+func newNandInspectionPanel(section nandInspectionSection) *fyne.Container {
+	content := container.NewVBox(newSectionHeading(section.title))
+	if len(section.fields) > 0 {
+		cells := make([]fyne.CanvasObject, 0, 2*len(section.fields))
+		for _, field := range section.fields {
+			label := widget.NewLabelWithStyle(field.name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+			value := toolText(field.value)
+			value.TextStyle.Monospace = true
+			value.Selectable = true
+			if field.name == "Expected SHA-256" || field.name == "Type GUID" {
+				value = newWrappingPathLabel(field.value)
+			}
+			cells = append(cells, label, value)
+		}
+		content.Add(container.New(layout.NewFormLayout(), cells...))
+	}
+	if section.message != "" {
+		content.Add(toolText(section.message))
+	}
+	return newSectionPanel(content)
 }
 
 func (n *nandExplorerState) repairPartitionTable() (*gpt.Table, error) {

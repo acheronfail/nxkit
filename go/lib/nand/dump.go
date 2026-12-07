@@ -246,6 +246,9 @@ func (sb *SplitBackend) ReadAt(p []byte, offset int64) (int, error) {
 		}
 	}
 
+	if totalRead < toRead {
+		return totalRead, io.EOF
+	}
 	return totalRead, nil
 }
 
