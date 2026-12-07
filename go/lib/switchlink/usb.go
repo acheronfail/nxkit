@@ -154,10 +154,11 @@ func (s *Session) usbDisconnected(err error) {
 		s.job.State = "failed"
 		s.job.Canceling = false
 		s.job.Message = "USB disconnected before the Switch confirmed the result."
-		s.closePackage()
+		s.closeJobFiles()
 	}
 	s.peer, s.lastSeen = "", time.Time{}
 	s.device = Device{}
+	s.saves = SaveInventory{Revision: s.saves.Revision + 1}
 	s.titles, s.catalogWarning = nil, ""
 	s.artwork = titleArtwork{revision: s.artwork.revision + 1}
 	s.catalogResult = s.catalogRequest + 1

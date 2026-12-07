@@ -75,7 +75,7 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 			split, convert, singleToolItem(inspect), singleToolItem(newNROInspector(deps)),
 		}},
 		toolsPickerGroup{heading: "Connected Switch", items: []toolsPickerItem{
-			singleToolItem(browse), singleToolItem(install), singleToolItem(send),
+			singleToolItem(browse), singleToolItem(install), singleToolItem(send), singleToolItem(live.savesPane(deps)),
 		}},
 	)
 	return toolsTab{content: workspace, refreshKeys: func() {

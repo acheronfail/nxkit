@@ -44,6 +44,22 @@ reconstructed size of compressed files. NXKit disables a destination when that
 estimate exceeds its free space. The Switch checks the content required by the
 title metadata during installation.
 
+In **Save backups**, use Companion 1.14 or later and close any running game.
+**Export all** saves every title for all users and includes shared device saves.
+Choose a user or **Shared device saves** to narrow the export, and choose a title
+to export just that game's saves. The desktop stores the result in one
+`.nxksave` file. Saves remain listed after their games are uninstalled.
+
+To import a backup, choose **Choose backup**, then **Restore saves**. NXKit
+verifies the archive before offering the restore. By default, account saves go
+back to the original users and device saves go back to shared storage. If the
+archive contains account saves from one user, you can select a different user on
+the connected Switch. All original users must exist when restoring a multi-user
+backup. Restore replaces the affected saves and commits them one at a time. If a
+bulk restore stops early, NXKit reports how many saves were already restored.
+Install the game on the target Switch if NXKit needs to create a missing save.
+The tool handles account and shared game saves in the NXKit backup format.
+
 In **Send files**, choose a local file and select **Choose SD folder** to browse
 the Switch SD card. The default folder is `/switch`. You can also enter a path
 to a new folder, which NXKit creates when sending the file. If the file already
@@ -75,7 +91,7 @@ and reinstalls. The desktop disables cancellation when the companion reaches
 ticket import or commit.
 
 On Switch system version 5.0.0 and later, the companion pauses Auto-Sleep while
-checking packages, installing titles, receiving files, and updating itself.
+checking packages, installing titles, transferring saves, receiving files, and updating itself.
 Normal Auto-Sleep behavior resumes when the operation ends.
 
 ## Device diagnostics

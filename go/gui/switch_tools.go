@@ -255,6 +255,29 @@ func setSwitchLabelsEnabled(enabled bool, labels ...*widget.Label) {
 	}
 }
 
+func newSwitchTitleImage() *canvas.Image {
+	icon := canvas.NewImageFromResource(theme.FileApplicationIcon())
+	icon.FillMode = canvas.ImageFillContain
+	icon.SetMinSize(fyne.NewSize(40, 40))
+	return icon
+}
+
+func (t *switchTools) updateTitleImage(icon *canvas.Image, revision uint64, id string) {
+	var artwork image.Image
+	if t.session != nil {
+		artwork = t.session.TitleIcon(revision, id)
+	}
+	resource := theme.FileApplicationIcon()
+	if artwork != nil {
+		resource = nil
+	}
+	if icon.Resource != resource || icon.Image != artwork {
+		icon.Image = artwork
+		icon.Resource = resource
+		icon.Refresh()
+	}
+}
+
 func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
 		title: "Browse installed titles", description: "See base titles, updates, and DLC on the connected Switch.",
@@ -306,13 +329,10 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 			pane.onLayout()
 		}
 	}
-	placeholder := theme.FileApplicationIcon()
 	list := widget.NewList(
 		func() int { return len(filtered) },
 		func() fyne.CanvasObject {
-			icon := canvas.NewImageFromResource(placeholder)
-			icon.FillMode = canvas.ImageFillContain
-			icon.SetMinSize(fyne.NewSize(40, 40))
+			icon := newSwitchTitleImage()
 			label := newPathLabel("")
 			label.Selectable = false
 			return container.New(layout.NewBorderLayout(nil, nil, icon, nil), icon, label)
@@ -325,20 +345,7 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 			}
 			row := item.(*fyne.Container)
 			setLabel(row.Objects[1].(*widget.Label), label)
-			icon := row.Objects[0].(*canvas.Image)
-			var artwork image.Image
-			if t.session != nil {
-				artwork = t.session.TitleIcon(revision, title.ID)
-			}
-			resource := placeholder
-			if artwork != nil {
-				resource = nil
-			}
-			if icon.Resource != resource || (resource == nil && artwork != icon.Image) {
-				icon.Image = artwork
-				icon.Resource = resource
-				icon.Refresh()
-			}
+			t.updateTitleImage(row.Objects[0].(*canvas.Image), revision, title.ID)
 		},
 	)
 	list.OnSelected = func(id widget.ListItemID) {

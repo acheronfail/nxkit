@@ -115,6 +115,10 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Saving file"
 		case "update-companion":
 			phase = "Replacing the companion NRO"
+		case "save-export":
+			phase = "Exporting saves"
+		case "save-restore":
+			phase = "Restoring saves"
 		}
 		return phase, toolRunning, widget.MediumImportance
 	case "complete":
@@ -186,7 +190,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 	t.render = append(t.render, func(s switchlink.Snapshot) {
 		job := s.Job
 		isCopy := job.Action == "copy" || job.Action == "update"
-		visible := job.ID != 0 && job.Action != "delete" && fileCopy == isCopy
+		visible := job.ID != 0 && (fileCopy && isCopy || !fileCopy && job.Action == "install")
 		wasVisible := panel.Visible()
 		if !visible {
 			if wasVisible {

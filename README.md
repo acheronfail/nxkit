@@ -9,7 +9,7 @@ An application intended to bring some commonly needed tools for Nintendo Switch 
 - 🔪️ splitting/merging NSPs
 - 🗜️ compressing and decompressing NSP/NSZ and XCI/XCZ packages
 - Inspect, extract, and verify packages and split archives without connecting a Switch
-- Browse installed titles and stream-install packages over USB or Wi-Fi with the [NXKit companion](switch/README.md)
+- Browse installed titles, stream-install packages, and export or restore game saves over USB or Wi-Fi with the [NXKit companion](switch/README.md)
 
 Hopefully it's helpful to you!
 

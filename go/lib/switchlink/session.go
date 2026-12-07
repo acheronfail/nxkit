@@ -28,13 +28,14 @@ const (
 )
 
 type Device struct {
-	Version  string
-	Firmware string
-	Mode     string
-	FileCopy bool
-	Storage  bool
-	Artwork  bool
-	Deletion bool
+	Version     string
+	Firmware    string
+	Mode        string
+	FileCopy    bool
+	Storage     bool
+	Artwork     bool
+	Deletion    bool
+	SaveBackups bool
 }
 
 type Job struct {
@@ -86,6 +87,7 @@ type Snapshot struct {
 	Storage         StorageInfo
 	Inspection      PackageInspection
 	Folders         FolderListing
+	Saves           SaveInventory
 }
 
 type Session struct {
@@ -120,6 +122,8 @@ type Session struct {
 	inspection     PackageInspection
 	inspectPkg     *Package
 	folders        FolderListing
+	saves          SaveInventory
+	saveExport     *saveExport
 	events         []string
 }
 
@@ -214,6 +218,8 @@ func newSession() (*Session, *http.ServeMux, error) {
 	mux.HandleFunc("GET /v1/session/{token}/inspect/{id}/package", s.withPeer(s.serveInspectionPackage))
 	mux.HandleFunc("POST /v1/session/{token}/inspect/{id}", s.withPeer(s.reportInspection))
 	mux.HandleFunc("POST /v1/session/{token}/folders/{id}", s.withPeer(s.reportFolders))
+	mux.HandleFunc("POST /v1/session/{token}/saves/{id}", s.withPeer(s.reportSaves))
+	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/backup/{offset}", s.withPeer(s.uploadSaveChunk))
 	return s, mux, nil
 }
 
@@ -224,7 +230,7 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.closeDiscovery()
-	s.closePackage()
+	s.closeJobFiles()
 	if s.inspectPkg != nil {
 		s.inspectPkg.Close()
 		s.inspectPkg = nil
@@ -242,7 +248,8 @@ func (s *Session) closeDiscovery() {
 	}
 }
 
-func (s *Session) closePackage() {
+func (s *Session) closeJobFiles() {
+	s.closeSaveExport()
 	if s.pkg != nil {
 		s.pkg.Close()
 		s.pkg = nil
@@ -262,7 +269,7 @@ func (s *Session) Snapshot() Snapshot {
 		Titles: s.titles, CatalogRevision: s.catalogResult, CatalogPending: s.catalogRequest > s.catalogResult,
 		CatalogWarning: s.catalogWarning, Job: s.job, Diagnostics: strings.Join(s.events, "\n"),
 		ArtworkRevision: s.artwork.revision,
-		Storage:         s.storage, Inspection: s.inspection, Folders: s.folders,
+		Storage:         s.storage, Inspection: s.inspection, Folders: s.folders, Saves: s.saves,
 	}
 }
 
@@ -322,7 +329,7 @@ func (s *Session) Cancel() {
 		s.job.Canceling = true
 	} else {
 		s.job.State = "canceled"
-		s.closePackage()
+		s.closeJobFiles()
 	}
 	s.note(jobLabel(s.job.Action) + " cancellation requested")
 }
@@ -369,8 +376,12 @@ func (s *Session) attachPeer(r *http.Request) {
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
 		Storage: r.PostFormValue("storage") == "1",
 		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
+		SaveBackups: r.PostFormValue("saves") == "1",
 	}
 	s.catalogRequest++
+	if s.device.SaveBackups {
+		s.refreshSaves()
+	}
 	s.note(fmt.Sprintf("Companion %s paired on Horizon %s (%s)", s.device.Version, s.device.Firmware, s.device.Mode))
 }
 
@@ -402,6 +413,8 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 		switch s.job.Action {
 		case "install":
 			fmt.Fprintf(w, "install %d %s\n%s", s.job.ID, s.job.Target, oneLine(s.job.Name, 254))
+		case "save-export":
+			fmt.Fprintf(w, "save-export %d %s", s.job.ID, s.job.Target)
 		case "delete":
 			fmt.Fprintf(w, "delete %d %d %s", s.job.ID, s.catalogResult, s.job.Target)
 		default:
@@ -413,6 +426,8 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "folders %d\n%s", s.folders.Revision, s.folders.Path)
 	case s.inspection.Pending:
 		fmt.Fprintf(w, "inspect %d", s.inspection.Revision)
+	case s.saves.Pending:
+		fmt.Fprintf(w, "saves %d", s.saves.Revision)
 	case s.catalogResult < s.catalogRequest:
 		fmt.Fprintf(w, "catalog %d", s.catalogRequest)
 	case len(s.artwork.pending) > 0:
@@ -496,8 +511,18 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.job.Active() {
 		// The console retries a terminal status if it missed the response.
-		fmt.Fprint(w, "continue")
+		fmt.Fprint(w, s.job.statusReply(state))
 		return
+	}
+	reportedState := state
+	message := oneLine(r.PostFormValue("message"), 384)
+	if state == "complete" && s.job.Action == "save-export" {
+		size, _ := strconv.ParseUint(r.PostFormValue("written"), 10, 64)
+		if s.job.Canceling {
+			state, message = "canceled", "Save export canceled"
+		} else if err := s.publishSaveExport(size, r.PostFormValue("backup_hash")); err != nil {
+			state, message = "failed", "Could not save the backup. "+err.Error()
+		}
 	}
 	phase := oneLine(r.PostFormValue("phase"), 48)
 	if phase != s.job.Phase || state != s.job.State {
@@ -506,7 +531,7 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	s.job.State, s.job.Phase = state, phase
 	s.job.Written, _ = strconv.ParseUint(r.PostFormValue("written"), 10, 64)
 	s.job.Total, _ = strconv.ParseUint(r.PostFormValue("total"), 10, 64)
-	s.job.Message = oneLine(r.PostFormValue("message"), 384)
+	s.job.Message = message
 	s.job.Diagnostic = oneLine(r.PostFormValue("diagnostic"), 1024)
 	if elapsed, err := strconv.ParseUint(r.PostFormValue("elapsed"), 10, 63); err == nil {
 		value := func(key string) uint64 {
@@ -527,7 +552,10 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.job.Active() {
 		s.job.Canceling = false
-		s.closePackage()
+		s.closeJobFiles()
+		if s.job.Action == "save-restore" {
+			s.refreshSaves()
+		}
 		if s.inspectPkg != nil && s.job.Action == "install" {
 			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}
 		}
@@ -538,11 +566,7 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 			s.note(s.job.Diagnostic)
 		}
 	}
-	if s.job.Canceling {
-		fmt.Fprint(w, "cancel")
-		return
-	}
-	fmt.Fprint(w, "continue")
+	fmt.Fprint(w, s.job.statusReply(reportedState))
 }
 
 func (s *Session) servePackage(w http.ResponseWriter, r *http.Request) {

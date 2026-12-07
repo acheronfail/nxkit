@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "discovery.h"
+#include "save_backup.h"
 #include "sd_copy.h"
 #include "storage_info.h"
 #include "usb_client.h"
@@ -305,7 +306,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&storage=1&artwork=1&deletion=1";
+        "&filecopy=1&storage=1&artwork=1&deletion=1&saves=1";
 }
 
 struct Status {
@@ -315,6 +316,7 @@ struct Status {
     uint64_t total = 0;
     std::string message;
     std::string diagnostic;
+    std::string backupDigest;
     std::string name;
     std::string item;
     const char* destination = "";
@@ -336,7 +338,8 @@ bool sendStatus(SessionClient& http, const std::string& url, const Status& event
         "&written=" + std::to_string(event.written) + "&total=" + std::to_string(event.total) +
         "&message=" + encode(std::string_view(event.message).substr(0, 352)) +
         "&diagnostic=" + encode(std::string_view(event.diagnostic).substr(0, diagnosticLimit));
-    if (*event.destination) {
+    if (!event.backupDigest.empty()) body += "&backup_hash=" + event.backupDigest;
+    if (*event.destination || std::string_view(event.phase).substr(0, 5) == "save-") {
         body += "&item=" + encode(std::string_view(event.item).substr(0, 80)) +
             "&elapsed=" + std::to_string(event.elapsed) + "&rate=" + std::to_string(event.rate) +
             "&receive_rate=" + std::to_string(event.receiveRate) + "&received=" + std::to_string(event.received) +
@@ -855,6 +858,65 @@ Status deleteTitle(uint64_t titleId) {
     return result;
 }
 
+Status transferSaves(SessionClient& http, const std::string& job, bool restore, uint64_t size,
+                     std::string_view selection, PadState& pad) {
+    Status status;
+    status.phase = restore ? "save-restore" : "save-export";
+    status.total = size;
+    const auto heading = restore ? "Restoring saves" : "Exporting saves";
+    const auto started = Clock::now();
+    Clock::time_point reported{};
+    bool canceled = false, lost = false;
+    const auto progress = [&](uint64_t bytes, uint32_t done, uint32_t total, std::string_view item) {
+        if (!appletMainLoop()) canceled = true;
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & HidNpadButton_B) canceled = true;
+        const auto now = Clock::now();
+        if (canceled || lost) return false;
+        if (now - reported < std::chrono::milliseconds(300)) return true;
+        reported = now;
+        status.written = bytes;
+        status.filesDone = done;
+        status.filesTotal = total;
+        status.elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - started).count();
+        status.item = item;
+        const auto detail = total ? std::to_string(done) + " / " + std::to_string(total) +
+            " saves · " + byteSize(bytes) : std::string("Preparing saves…");
+        draw(heading, detail, "B  Cancel");
+        std::string reply;
+        lost = !sendStatus(http, job + "/status", status, reply);
+        canceled = reply == "cancel";
+        return !lost && !canceled;
+    };
+    const auto exitLock = appletLockExit();
+    nxkit::SaveResult result;
+    if (progress(0, 0, 0, {})) {
+        if (restore) {
+            HttpFileSource source(http, job + "/package");
+            result = nxkit::restoreSaves(source, size, selection, progress);
+        } else {
+            result = nxkit::exportSaves(http, job, selection, progress);
+        }
+    }
+    if (R_SUCCEEDED(exitLock)) appletUnlockExit();
+    status.written = std::max(status.written, result.bytes);
+    status.filesDone = result.completed;
+    const auto count = std::to_string(result.completed) + (result.completed == 1 ? " save" : " saves");
+    canceled = canceled || result.error.substr(0, 15) == "Export canceled";
+    if (!canceled && !lost && result.error.empty()) {
+        status.state = "complete";
+        status.total = status.written;
+        status.message = count + (restore ? " restored" : " exported");
+        status.backupDigest = std::move(result.digest);
+    } else {
+        const bool partial = restore && result.completed > 0;
+        status.state = partial ? "partial" : canceled ? "canceled" : "failed";
+        status.message = lost ? "Lost the connection to NXKit" : canceled ? "Save operation canceled" : result.error;
+        if (partial) status.message = count + " restored. " + status.message;
+    }
+    return status;
+}
+
 void runSession(SessionClient& http, const std::string& base, PadState& pad, const std::string& nroPath,
                 std::string lastMessage = "Use Browse installed titles or Install titles on the computer.") {
     std::optional<AutoSleepGuard> transferSleepGuard;
@@ -895,8 +957,17 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
 
         if (!pendingResultUrl.empty()) {
             std::string response;
-            if (sendStatus(http, pendingResultUrl, pendingResult, response))
+                if (sendStatus(http, pendingResultUrl, pendingResult, response)) {
                 pendingResultUrl.clear();
+                    if (response == "backup-failed" || response == "backup-canceled") {
+                        const bool canceled = response == "backup-canceled";
+                        pendingResult.state = canceled ? "canceled" : "failed";
+                        pendingResult.message = canceled ? "Save export canceled" :
+                            "NXKit could not save the backup on the computer";
+                        showResult();
+                        showConnected();
+                    }
+                }
             // A failed status report can be retried while the session is idle.
             transferSleepGuard.reset();
         }
@@ -929,6 +1000,31 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                     if (http.post(base + "/catalog/" + std::to_string(id), catalog.records, text,
                                   catalog.warning.empty() ? nullptr : warning.c_str(), reply, code) && code == 204) {
                         catalog.records.clear();
+                    }
+                } else if (action.substr(0, 6) == "saves " && idNumber(action.substr(6), id)) {
+                    std::string reply;
+                    long code = 0;
+                    http.post(base + "/saves/" + std::to_string(id), nxkit::saveInventory(), text, nullptr, reply, code);
+                } else if (action.substr(0, 12) == "save-export " || action.substr(0, 13) == "save-restore ") {
+                    const bool restore = action.substr(0, 13) == "save-restore ";
+                    action.remove_prefix(restore ? 13 : 12);
+                    const auto space = action.find(' ');
+                    if (space != std::string_view::npos && idNumber(action.substr(0, space), id)) {
+                        auto selection = action.substr(space + 1);
+                        uint64_t size = 0;
+                        const auto newline = selection.find('\n');
+                        const auto job = base + "/jobs/" + std::to_string(id);
+                        if (restore && (newline == std::string_view::npos || !idNumber(selection.substr(0, newline), size))) {
+                            pendingResult = {};
+                            pendingResult.state = "failed";
+                            pendingResult.message = "Invalid save restore information";
+                        } else {
+                            if (restore) selection.remove_prefix(newline + 1);
+                            transferSleepGuard.emplace();
+                            pendingResult = transferSaves(http, job, restore, size, selection, pad);
+                        }
+                        pendingResultUrl = job + "/status";
+                        showResult();
                     }
                 } else if (action.substr(0, 8) == "artwork ") {
                     action.remove_prefix(8);

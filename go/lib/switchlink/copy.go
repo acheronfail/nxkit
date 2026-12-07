@@ -97,6 +97,10 @@ func jobLabel(action string) string {
 		return "Companion update"
 	case "delete":
 		return "Title deletion"
+	case "save-export":
+		return "Save export"
+	case "save-restore":
+		return "Save restore"
 	default:
 		return "Install"
 	}

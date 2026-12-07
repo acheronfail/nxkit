@@ -226,3 +226,108 @@ func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {
 	require.Equal(t, 0, list.Length())
 	requireTabLabel(t, browse.region, "Deleted Fixture.")
 }
+
+func TestSaveBackupControlsFollowTheConnectedSwitch(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools := &switchTools{connectMode: "USB"}
+	pane := tools.savesPane(defaultToolsTabDependencies())
+	export := findButtonByText(t, pane.region, "Export all…")
+	choose := findButtonByText(t, pane.region, "Choose backup…")
+	restore := findButtonByText(t, pane.region, "Restore saves…")
+	require.True(t, export.Disabled())
+	require.True(t, choose.Disabled())
+	require.True(t, restore.Disabled())
+
+	render := func(s switchlink.Snapshot) {
+		for _, update := range tools.render {
+			update(s)
+		}
+	}
+	snapshot := switchlink.Snapshot{Connected: true, Transport: "USB"}
+	render(snapshot)
+	require.True(t, choose.Disabled(), "an older companion cannot handle backups")
+	snapshot.Device.SaveBackups = true
+	snapshot.Saves = switchlink.SaveInventory{Revision: 1, Pending: true}
+	render(snapshot)
+	require.True(t, export.Disabled())
+	snapshot.Saves.Pending = false
+	snapshot.Saves.Entries = []switchlink.SaveEntry{{TitleID: "0100000000000001", ProfileID: switchlink.SharedSaveProfile}}
+	render(snapshot)
+	require.False(t, export.Disabled(), "a shared save is included in Export all")
+	require.False(t, choose.Disabled())
+	require.True(t, restore.Disabled(), "restore requires a verified backup")
+
+	snapshot.Job = switchlink.Job{ID: 1, Action: "save-export", State: "running"}
+	render(snapshot)
+	require.True(t, export.Disabled())
+	require.True(t, choose.Disabled())
+	require.Equal(t, "Preparing…", pane.job.progress)
+}
+
+func TestSaveBackupPreviewAndTitlePickerShowWhatWillBeExported(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools := &switchTools{connectMode: "USB"}
+	pane := tools.savesPane(defaultToolsTabDependencies())
+	window := test.NewTempWindow(t, container.NewVScroll(pane.region))
+	window.Resize(fyne.NewSize(610, 720))
+	previousWindow := mainWindow
+	mainWindow = window
+	t.Cleanup(func() { mainWindow = previousWindow })
+
+	const known = "0100000000000001"
+	const unknown = "0100000000000002"
+	const alice = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const bob = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	snapshot := switchlink.Snapshot{
+		Connected: true, Transport: "USB", CatalogRevision: 1, Device: switchlink.Device{SaveBackups: true},
+		Titles: []switchlink.Title{{ID: known, Name: "Fixture", Version: "1.2.3"}},
+		Saves: switchlink.SaveInventory{
+			Revision: 1,
+			Profiles: []switchlink.SaveProfile{{ID: alice, Name: "Alice"}, {ID: bob, Name: "Bob"}},
+			Entries: []switchlink.SaveEntry{
+				{TitleID: known, ProfileID: bob},
+				{TitleID: known, ProfileID: alice},
+				{TitleID: unknown, ProfileID: switchlink.SharedSaveProfile},
+			},
+		},
+	}
+	render := func() {
+		tools.snapshot = snapshot
+		for _, update := range tools.render {
+			update(snapshot)
+		}
+	}
+	render()
+	requireTabLabel(t, pane.region, "3 saves across 2 titles · 2 users · 1 shared save")
+	requireTabLabel(t, pane.region, "2 saves · Alice, Bob")
+	requireTabLabel(t, pane.region, "1 save · Shared device saves")
+
+	test.Tap(findVisibleButtonByText(t, pane.region, "Choose title…"))
+	popup, ok := window.Canvas().Overlays().Top().(*widget.PopUp)
+	require.True(t, ok)
+	search := findTabEntry(t, popup.Content, "Search by title name or ID")
+	var list *widget.List
+	visitTabWidgets(popup.Content, func(object fyne.CanvasObject) {
+		if titles, ok := object.(*widget.List); ok {
+			list = titles
+		}
+	})
+	require.NotNil(t, list)
+	search.SetText(known)
+	require.Equal(t, 1, list.Length())
+	row := list.CreateItem().(*fyne.Container)
+	list.UpdateItem(0, row)
+	require.NotNil(t, row.Objects[0].(*canvas.Image).Resource)
+	requireTabLabel(t, row, "Fixture · "+known+" · 1.2.3")
+	requireTabLabel(t, row, "2 saves · Alice, Bob")
+
+	snapshot.CatalogRevision++
+	snapshot.Titles[0].Name = "Renamed fixture"
+	render()
+	list.UpdateItem(0, row)
+	requireTabLabel(t, row, "Renamed fixture · "+known+" · 1.2.3")
+	list.Select(0)
+	render()
+	requireTabLabel(t, pane.region, "2 saves across 1 title · 2 users")
+	require.False(t, findVisibleButtonByText(t, pane.region, "Export title…").Disabled())
+}
