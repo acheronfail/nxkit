@@ -50,7 +50,6 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		pane      *fileToolPane
 		selection *panelBackground
 		outline   *panelBackground
-		badge     *widget.Label
 		spinner   *widget.Activity
 		modes     *widget.RadioGroup
 		entries   []activityEntry
@@ -125,8 +124,6 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		layoutChanged := false
 		for _, choice := range choices {
 			active := false
-			var jobs int
-			var status string
 			for _, entry := range choice.entries {
 				job := entry.pane.job
 				visible := job != nil
@@ -139,10 +136,8 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 					continue
 				}
 				count++
-				jobs++
 				active = active || job.running()
-				status = job.activityStatus()
-				if label := entry.pane.title + " · " + status; label != entry.link.Text {
+				if label := entry.pane.title + " · " + job.activityStatus(); label != entry.link.Text {
 					entry.link.SetText(label)
 				}
 				setLabel(entry.filename, job.inputName)
@@ -155,17 +150,6 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 					choice.spinner.Stop()
 					choice.spinner.Hide()
 				}
-			}
-			badgeVisible := jobs > 0 && !active
-			if badgeVisible != choice.badge.Visible() {
-				setToolVisible(choice.badge, badgeVisible)
-				layoutChanged = true
-			}
-			if badgeVisible {
-				if jobs > 1 {
-					status = fmt.Sprintf("%d jobs", jobs)
-				}
-				setLabel(choice.badge, status)
 			}
 		}
 		text := fmt.Sprintf("Activity (%d)", count)
@@ -208,17 +192,13 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		choice.selection.Hide()
 		choice.outline = newPanelBackground("", theme.ColorNamePrimary)
 		choice.outline.Hide()
-		choice.badge = widget.NewLabel("")
-		choice.badge.Truncation = fyne.TextTruncateEllipsis
-		choice.badge.TextStyle.Italic = true
-		choice.badge.Hide()
 		choice.spinner = widget.NewActivity()
 		choice.spinner.Hide()
 		indicator := container.NewGridWrap(fyne.NewSquareSize(14), choice.spinner)
 		indicatorSlot := container.New(layout.NewCustomPaddedLayout(0, 0, 0, 6), container.NewCenter(indicator))
 		control := container.NewThemeOverride(button, toolsPickerButtonTheme{Theme: theme.Current()})
 		indicatorOverlay := container.NewBorder(nil, nil, nil, indicatorSlot, layout.NewSpacer())
-		row := container.NewVBox(container.NewStack(choice.selection, control, choice.outline, indicatorOverlay), choice.badge)
+		row := container.NewStack(choice.selection, control, choice.outline, indicatorOverlay)
 		picker.Add(row)
 
 		if len(item.modes) > 0 {

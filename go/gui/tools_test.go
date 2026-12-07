@@ -336,14 +336,23 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	window := test.NewTempWindow(t, tabs.content)
 	window.Resize(fyne.NewSize(480, 500))
 	tap := func(label string) { test.Tap(findVisibleButtonByText(t, tab, label)) }
+	var picker *fyne.Container
+	visitTabWidgets(tab, func(object fyne.CanvasObject) {
+		if group, ok := object.(*fyne.Container); ok {
+			if _, ok := group.Layout.(*toolsPickerLayout); ok {
+				picker = group
+			}
+		}
+	})
+	require.NotNil(t, picker)
 	countIndicators := func() int {
 		count := 0
-		visitTabWidgets(tab, func(object fyne.CanvasObject) {
+		visitTabWidgets(picker, func(object fyne.CanvasObject) {
 			if _, ok := object.(*widget.Activity); ok {
 				count++
 			}
 			if label, ok := object.(*widget.Label); ok {
-				require.NotEqual(t, "Running", label.Text)
+				t.Errorf("unexpected sidebar label %q", label.Text)
 			}
 		})
 		return count
