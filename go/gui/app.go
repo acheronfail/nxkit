@@ -21,13 +21,14 @@ var (
 )
 
 func StartGuiApp(options Options) {
+	nxkitApp = app.NewWithID("fail.acheron.nxkit")
+	preferences := nxkitApp.Preferences()
 	var err error
-	state, err = newAppState(options)
+	state, err = newAppState(options, preferences)
 	if err != nil {
 		panic(err)
 	}
 
-	nxkitApp = app.NewWithID("fail.acheron.nxkit")
 	nxkitApp.SetIcon(resources.NXKitIcon)
 	nxkitApp.Settings().SetTheme(newNXKitTheme())
 	mainWindow = nxkitApp.NewWindow("NXKit")
@@ -68,7 +69,7 @@ func StartGuiApp(options Options) {
 		settingsItem,
 	)
 
-	tabs.OnSelected = func(item *container.TabItem) {
+	onTabSelected := func(item *container.TabItem) {
 		switch item {
 		case nandExplorerItem:
 			setActiveWindowDropHandler(windowDropHandlerNAND)
@@ -108,7 +109,7 @@ func StartGuiApp(options Options) {
 
 	mainWindow.SetContent(tabs.content)
 	mainWindow.SetOnDropped(dispatchWindowDrop)
-	payloadInjector.startWatching()
+	tabs.rememberSelection(preferences, onTabSelected)
 
 	mainWindow.ShowAndRun()
 }

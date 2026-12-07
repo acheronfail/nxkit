@@ -71,7 +71,7 @@ func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) f
 		setFeedback("")
 	}
 	reloadKeys := widget.NewButton("Search default locations", func() {
-		found := state.LoadDefaultKeys()
+		found := state.SearchDefaultKeys()
 		refreshStatus()
 		switch {
 		case found:

@@ -2,6 +2,8 @@ package gui
 
 import (
 	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -69,4 +71,71 @@ func TestAppTabsSwitchPagesAndKeepNavigationAvailableAtNarrowWidths(t *testing.T
 	requireTabLabel(t, tabs.content, "Forwarder page")
 	require.Equal(t, "NRO Forwarder", tabs.picker.Selected)
 	require.Equal(t, []string{"-Payload Injector", "+Tools", "-Tools", "+Settings", "-Settings", "+NRO Forwarder"}, changes)
+}
+
+func TestAppTabsRememberSelection(t *testing.T) {
+	preferences := test.NewTempApp(t).Preferences()
+	payload := func() *container.TabItem {
+		return container.NewTabItem("Payload Injector", widget.NewLabel("Payload page"))
+	}
+	settings := func() *container.TabItem {
+		return container.NewTabItem("Settings", widget.NewLabel("Settings page"))
+	}
+	var selected []string
+	onSelected := func(item *container.TabItem) { selected = append(selected, item.Text) }
+
+	preferences.SetString(lastTabPreference, "Removed tab")
+	tabs := newAppTabs(payload(), settings())
+	tabs.rememberSelection(preferences, onSelected)
+	require.Equal(t, "Payload Injector", tabs.picker.Selected)
+	tabs.SelectIndex(1)
+	require.Equal(t, "Settings", preferences.String(lastTabPreference))
+
+	tabs = newAppTabs(payload(), container.NewTabItem("Tools", widget.NewLabel("Tools page")), settings())
+	tabs.rememberSelection(preferences, onSelected)
+	requireTabLabel(t, tabs.content, "Settings page")
+	require.Equal(t, "Settings", tabs.picker.Selected)
+	require.Equal(t, []string{"Payload Injector", "Settings", "Settings"}, selected)
+}
+
+func TestAppStateRestoresSelectedKeys(t *testing.T) {
+	preferences := test.NewTempApp(t).Preferences()
+	dir := t.TempDir()
+	manual := filepath.Join(dir, "manual.keys")
+	detected := filepath.Join(dir, "prod.keys")
+	writeTabTestFile(t, manual, forwarderTestKeys)
+	writeTabTestFile(t, detected, forwarderTestKeys)
+	newState := func() *appState {
+		return &appState{preferences: preferences, ProdKeysSearchPaths: []string{detected}}
+	}
+
+	current := newState()
+	require.NoError(t, current.SetKeysPath(manual))
+	require.Error(t, current.SetKeysPath(filepath.Join(dir, "missing.keys")))
+	current = newState()
+	current.restoreKeys()
+	require.Equal(t, manual, current.KeysPath)
+	require.NotNil(t, current.Keys)
+	require.False(t, current.keysDetected)
+
+	require.NoError(t, os.Remove(manual))
+	current = newState()
+	current.restoreKeys()
+	require.Equal(t, detected, current.KeysPath)
+	require.True(t, current.keysDetected)
+
+	writeTabTestFile(t, manual, forwarderTestKeys)
+	require.NoError(t, current.SetKeysPath(manual))
+	current.ClearKeys()
+	current = newState()
+	current.restoreKeys()
+	require.Equal(t, detected, current.KeysPath)
+	require.True(t, current.keysDetected)
+
+	require.NoError(t, current.SetKeysPath(manual))
+	require.True(t, current.SearchDefaultKeys())
+	current = newState()
+	current.restoreKeys()
+	require.Equal(t, detected, current.KeysPath)
+	require.True(t, current.keysDetected)
 }

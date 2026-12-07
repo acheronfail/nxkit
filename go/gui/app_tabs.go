@@ -10,6 +10,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
+const lastTabPreference = "lastTab"
+
 type appTabs struct {
 	content      *fyne.Container
 	page         *fyne.Container
@@ -54,6 +56,21 @@ func newAppTabs(items ...*container.TabItem) *appTabs {
 	header := container.New(layout.NewCustomPaddedLayout(8, 0, tabContentPadding, tabContentPadding), bar)
 	tabs.content = container.NewBorder(header, nil, nil, nil, tabs.page)
 	return tabs
+}
+
+func (t *appTabs) rememberSelection(preferences fyne.Preferences, onSelected func(*container.TabItem)) {
+	savedTab := preferences.String(lastTabPreference)
+	for index, item := range t.items {
+		if item.Text == savedTab {
+			t.SelectIndex(index)
+			break
+		}
+	}
+	onSelected(t.items[t.selected])
+	t.OnSelected = func(item *container.TabItem) {
+		preferences.SetString(lastTabPreference, item.Text)
+		onSelected(item)
+	}
 }
 
 func (t *appTabs) Select(item *container.TabItem) {

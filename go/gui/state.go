@@ -20,6 +20,8 @@ type Options struct {
 	RandomPSS bool
 }
 
+const prodKeysPathPreference = "prodKeysPath"
+
 type appState struct {
 	Options             Options
 	PayloadDirectory    string
@@ -27,6 +29,7 @@ type appState struct {
 	KeysPath            string
 	Keys                *keys.Keys
 	keysDetected        bool
+	preferences         fyne.Preferences
 	ShowAdvanced        bool
 	advancedListeners   []func(bool)
 }
@@ -36,7 +39,7 @@ var (
 	packageVersion = "0.0.0"
 )
 
-func newAppState(options Options) (*appState, error) {
+func newAppState(options Options, preferences fyne.Preferences) (*appState, error) {
 	payloadDir, err := payloadDirectory()
 	if err != nil {
 		return nil, err
@@ -45,8 +48,9 @@ func newAppState(options Options) (*appState, error) {
 		Options:             options,
 		PayloadDirectory:    payloadDir,
 		ProdKeysSearchPaths: prodKeysSearchPaths(),
+		preferences:         preferences,
 	}
-	state.LoadDefaultKeys()
+	state.restoreKeys()
 	return state, nil
 }
 
@@ -89,9 +93,26 @@ func uniqueStrings(values []string) []string {
 	return out
 }
 
-func (s *appState) LoadDefaultKeys() bool {
+func (s *appState) restoreKeys() {
+	if s.preferences != nil {
+		if path := s.preferences.String(prodKeysPathPreference); path != "" && s.loadKeys(path) == nil {
+			return
+		}
+	}
+	s.loadDefaultKeys()
+}
+
+func (s *appState) SearchDefaultKeys() bool {
+	if !s.loadDefaultKeys() {
+		return false
+	}
+	s.forgetKeysPath()
+	return true
+}
+
+func (s *appState) loadDefaultKeys() bool {
 	for _, path := range s.ProdKeysSearchPaths {
-		if err := s.SetKeysPath(path); err == nil {
+		if err := s.loadKeys(path); err == nil {
 			s.keysDetected = true
 			return true
 		}
@@ -100,6 +121,16 @@ func (s *appState) LoadDefaultKeys() bool {
 }
 
 func (s *appState) SetKeysPath(path string) error {
+	if err := s.loadKeys(path); err != nil {
+		return err
+	}
+	if s.preferences != nil {
+		s.preferences.SetString(prodKeysPathPreference, path)
+	}
+	return nil
+}
+
+func (s *appState) loadKeys(path string) error {
 	parsed, err := keys.NewFromPath(path)
 	if err != nil {
 		return err
@@ -114,6 +145,13 @@ func (s *appState) ClearKeys() {
 	s.KeysPath = ""
 	s.Keys = nil
 	s.keysDetected = false
+	s.forgetKeysPath()
+}
+
+func (s *appState) forgetKeysPath() {
+	if s.preferences != nil {
+		s.preferences.RemoveValue(prodKeysPathPreference)
+	}
 }
 
 func (s *appState) SetShowAdvanced(show bool) {
