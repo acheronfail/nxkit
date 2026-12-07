@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"image/color"
 	"iter"
 
 	"fyne.io/fyne/v2"
@@ -12,9 +13,11 @@ import (
 )
 
 const (
-	toolsPickerWidth = 208
-	toolsWideLayout  = 620
-	toolsPaneGap     = 14
+	toolsPickerWidth         = 208
+	toolsWideLayout          = 620
+	toolsPaneGap             = 14
+	toolsCompactPickerHeight = 148
+	toolsPickerTrailingInset = 4
 )
 
 type toolsPickerGroup struct {
@@ -25,7 +28,9 @@ type toolsPickerGroup struct {
 func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 	type toolChoice struct {
 		selection    *panelBackground
+		outline      *panelBackground
 		badge        *widget.Label
+		spinner      *widget.Activity
 		activityLink *widget.Button
 		filename     *widget.Label
 		activityRow  *fyne.Container
@@ -35,8 +40,11 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 	for _, group := range groups {
 		panes = append(panes, group.panes...)
 	}
-	picker := container.New(toolsPickerLayout{})
-	pickerPanel := newSectionPanel(picker)
+	pickerLayout := &toolsPickerLayout{columns: 1}
+	picker := container.New(pickerLayout)
+	pickerContent := container.New(layout.NewCustomPaddedLayout(0, 0, 0, toolsPickerTrailingInset), picker)
+	pickerScroll := container.NewVScroll(pickerContent)
+	pickerPanel := newSectionPanel(pickerScroll)
 	choices := make([]toolChoice, len(panes))
 	selected := 0
 	activityRows := container.NewVBox()
@@ -57,21 +65,25 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		description,
 	)
 	workArea := container.New(toolsWorkAreaLayout{}, header, scroll)
-	workspace := container.New(toolsWorkspaceLayout{picker: picker}, pickerPanel, workArea)
+	workspace := container.New(toolsWorkspaceLayout{picker: picker, grid: pickerLayout, scroll: pickerScroll},
+		pickerPanel, workArea)
 	content := newPaddedTabContent(workspace)
 
 	selectTool := func(index int) {
 		drawer.Hide()
 		if selected != index {
 			choices[selected].selection.Hide()
+			choices[selected].outline.Hide()
 			selected = index
 			choices[selected].selection.Show()
+			choices[selected].outline.Show()
 			title.Text = panes[selected].title
 			titleText.Refresh()
 			description.SetText(panes[selected].description)
 			detail.Objects = []fyne.CanvasObject{panes[selected].region}
 		}
 		panes[selected].refresh()
+		content.Refresh()
 		scroll.ScrollToTop()
 	}
 	updateActivity := func() {
@@ -81,23 +93,33 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 			choice := choices[i]
 			job := pane.job
 			visible := job != nil
+			running := job.running()
 			setToolVisible(choice.activityRule, visible && count > 0)
 			if visible != choice.activityRow.Visible() {
 				setToolVisible(choice.activityRow, visible)
-				setToolVisible(choice.badge, visible)
 				layoutChanged = true
+			}
+			badgeVisible := visible && !running
+			if badgeVisible != choice.badge.Visible() {
+				setToolVisible(choice.badge, badgeVisible)
+				layoutChanged = true
+			}
+			if running != choice.spinner.Visible() {
+				if running {
+					choice.spinner.Show()
+					choice.spinner.Start()
+				} else {
+					choice.spinner.Stop()
+					choice.spinner.Hide()
+				}
 			}
 			if !visible {
 				continue
 			}
 			count++
 			state := job.activityStatus()
-			badge := state
-			if job.phase == toolRunning {
-				badge = "Running"
-			}
-			if choice.badge.Text != badge {
-				choice.badge.SetText(badge)
+			if badgeVisible {
+				setLabel(choice.badge, state)
 			}
 			if text := pane.title + " · " + state; text != choice.activityLink.Text {
 				choice.activityLink.SetText(text)
@@ -128,18 +150,26 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		content.Refresh()
 	}
 
-	targets := make([]*toolDropTarget, 0, len(panes)+1)
+	targets := make([]*toolDropTarget, 0, len(panes))
 	addTool := func(i int, pane *fileToolPane) {
 		button := widget.NewButton(pane.title, func() { selectTool(i) })
 		button.Alignment = widget.ButtonAlignLeading
 		button.Importance = widget.LowImportance
-		selection := newPanelBackground(panelSelectionColor, theme.ColorNamePrimary)
+		selection := newPanelBackground(panelSelectionColor, "")
 		setToolVisible(selection, i == selected)
+		outline := newPanelBackground("", theme.ColorNamePrimary)
+		setToolVisible(outline, i == selected)
 		badge := widget.NewLabel("")
 		badge.Truncation = fyne.TextTruncateEllipsis
 		badge.TextStyle.Italic = true
 		badge.Hide()
-		item := container.NewVBox(container.NewStack(selection, button), badge)
+		spinner := widget.NewActivity()
+		spinner.Hide()
+		indicator := container.NewGridWrap(fyne.NewSquareSize(14), spinner)
+		indicatorSlot := container.New(layout.NewCustomPaddedLayout(0, 0, 0, 6), container.NewCenter(indicator))
+		control := container.NewThemeOverride(button, toolsPickerButtonTheme{Theme: theme.Current()})
+		indicatorOverlay := container.NewBorder(nil, nil, nil, indicatorSlot, layout.NewSpacer())
+		item := container.NewVBox(container.NewStack(selection, control, outline, indicatorOverlay), badge)
 		picker.Add(item)
 
 		link := widget.NewButtonWithIcon(pane.title, theme.NavigateNextIcon(), func() {
@@ -156,7 +186,7 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		activityRows.Add(rule)
 		activityRows.Add(row)
 		choices[i] = toolChoice{
-			selection: selection, badge: badge,
+			selection: selection, outline: outline, badge: badge, spinner: spinner,
 			activityLink: link, filename: filename, activityRow: row, activityRule: rule,
 		}
 
@@ -166,7 +196,9 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		})
 		target.onInvalid = func(message string) {
 			selectTool(i)
-			pane.onInvalid(message)
+			if pane.onInvalid != nil {
+				pane.onInvalid(message)
+			}
 		}
 		targets = append(targets, target)
 
@@ -195,14 +227,37 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 	}
 
 	activeTarget := newToolDropTarget(workArea, func(path string) { panes[selected].drop(path) })
-	activeTarget.onInvalid = func(message string) { panes[selected].onInvalid(message) }
-	targets = append(targets, activeTarget)
+	activeTarget.onInvalid = func(message string) {
+		if reject := panes[selected].onInvalid; reject != nil {
+			reject(message)
+		}
+	}
 	if mainWindow != nil {
 		registerWindowDropHandler(windowDropHandlerTools, func(position fyne.Position, uris []fyne.URI) {
-			handleToolDrop(position, uris, targets)
+			if positionInObject(position, pickerScroll) {
+				handleToolDrop(position, uris, targets)
+				return
+			}
+			handleToolDrop(position, uris, []*toolDropTarget{activeTarget})
 		})
 	}
 	return content
+}
+
+type toolsPickerButtonTheme struct{ fyne.Theme }
+
+func (t toolsPickerButtonTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	if name == theme.ColorNameHover || name == theme.ColorNamePressed {
+		return t.Theme.Color(panelSelectionColor, variant)
+	}
+	return t.Theme.Color(name, variant)
+}
+
+func (t toolsPickerButtonTheme) Size(name fyne.ThemeSizeName) float32 {
+	if name == theme.SizeNameInputRadius {
+		return panelCornerRadius
+	}
+	return t.Theme.Size(name)
 }
 
 type toolsWorkAreaLayout struct{}
@@ -223,46 +278,57 @@ func (toolsWorkAreaLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	body.Resize(fyne.NewSize(size.Width, max(0, size.Height-offset)))
 }
 
-// toolsWorkspaceLayout keeps the picker visible while the selected form scrolls.
+// Each column can scroll independently when the window has limited height.
 type toolsWorkspaceLayout struct {
 	picker *fyne.Container
+	grid   *toolsPickerLayout
+	scroll *container.Scroll
 }
 
 func (l toolsWorkspaceLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	panel, detail := objects[0].MinSize(), objects[1].MinSize()
-	compactHeight := panel.Height + toolsPaneGap + detail.Height
-	return fyne.NewSize(max(panel.Width, detail.Width), max(compactHeight, l.sidebarHeight(panel.Height)))
+	detail := objects[1].MinSize()
+	pickerWidth := toolsPickerGridSize(l.picker.Objects, 1).Width + 2*panelInset + toolsPickerTrailingInset
+	return fyne.NewSize(max(pickerWidth, detail.Width), 2*panelInset+toolsPaneGap+detail.Height)
 }
 
 func (l toolsWorkspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	panel, detail := objects[0], objects[1]
 	panel.Move(fyne.NewPos(0, 0))
-	panelHeight := panel.MinSize().Height
-	if size.Width >= toolsWideLayout {
-		panel.Resize(fyne.NewSize(toolsPickerWidth, l.sidebarHeight(panelHeight)))
-		detail.Move(fyne.NewPos(toolsPickerWidth+toolsPaneGap, 0))
-		detail.Resize(fyne.NewSize(size.Width-toolsPickerWidth-toolsPaneGap, size.Height))
-		return
+
+	wide := size.Width >= toolsWideLayout
+	panelWidth, heightLimit, columns := size.Width, size.Height, 1
+	if wide {
+		panelWidth = max(toolsPickerWidth, toolsPickerGridSize(l.picker.Objects, 1).Width+2*panelInset+toolsPickerTrailingInset)
+	} else {
+		columns = toolsPickerColumns(l.picker.Objects, size.Width-2*panelInset-toolsPickerTrailingInset)
+		// Leave room for the active tool and its controls below the picker.
+		heightLimit = min(heightLimit/3, toolsCompactPickerHeight)
 	}
-	columns := toolsPickerColumns(l.picker.Objects, size.Width-2*panelInset)
-	panelHeight += toolsPickerGridSize(l.picker.Objects, columns).Height - l.picker.MinSize().Height
-	panel.Resize(fyne.NewSize(size.Width, panelHeight))
-	detail.Move(fyne.NewPos(0, panelHeight+toolsPaneGap))
-	detail.Resize(fyne.NewSize(size.Width, max(0, size.Height-panelHeight-toolsPaneGap)))
+	gridChanged := columns != l.grid.columns
+	l.grid.columns = columns
+	panelHeight := min(toolsPickerGridSize(l.picker.Objects, columns).Height+2*panelInset, heightLimit)
+	panel.Resize(fyne.NewSize(panelWidth, panelHeight))
+	if gridChanged {
+		l.scroll.Refresh()
+	}
+
+	if wide {
+		detail.Move(fyne.NewPos(panelWidth+toolsPaneGap, 0))
+		detail.Resize(fyne.NewSize(size.Width-panelWidth-toolsPaneGap, size.Height))
+	} else {
+		detail.Move(fyne.NewPos(0, panelHeight+toolsPaneGap))
+		detail.Resize(fyne.NewSize(size.Width, max(0, size.Height-panelHeight-toolsPaneGap)))
+	}
 }
 
-func (l toolsWorkspaceLayout) sidebarHeight(compactHeight float32) float32 {
-	// Keep the headings and divider while allowing one row per tool.
-	return compactHeight - l.picker.MinSize().Height + toolsPickerGridSize(l.picker.Objects, 1).Height
+type toolsPickerLayout struct {
+	columns int
 }
-
-// The picker uses one column in the sidebar and fits each group into rows above the compact form.
-type toolsPickerLayout struct{}
 
 const toolsPickerRowGap = 6
 
-func (toolsPickerLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	return toolsPickerGridSize(objects, 2)
+func (l *toolsPickerLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return toolsPickerGridSize(objects, l.columns)
 }
 
 func toolsPickerGridSize(objects []fyne.CanvasObject, columns int) fyne.Size {
@@ -275,11 +341,10 @@ func toolsPickerGridSize(objects []fyne.CanvasObject, columns int) fyne.Size {
 	return fyne.NewSize(minWidth, max(0, height-toolsPickerRowGap))
 }
 
-func (toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	columns := toolsPickerColumns(objects, size.Width)
+func (l *toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	gap := theme.Padding()
 	y := float32(0)
-	for row := range toolsPickerRows(objects, columns) {
+	for row := range toolsPickerRows(objects, l.columns) {
 		width := (size.Width - float32(len(row)-1)*gap) / float32(len(row))
 		height := pickerCellSize(row).Height
 		for i, object := range row {
@@ -291,13 +356,12 @@ func (toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 }
 
 func toolsPickerColumns(objects []fyne.CanvasObject, width float32) int {
-	if width <= toolsPickerWidth {
-		return 1
+	for columns := 3; columns > 1; columns-- {
+		if toolsPickerGridSize(objects, columns).Width <= width {
+			return columns
+		}
 	}
-	if toolsPickerGridSize(objects, 3).Width <= width {
-		return 3
-	}
-	return 2
+	return 1
 }
 
 func toolsPickerRows(objects []fyne.CanvasObject, columns int) iter.Seq[[]fyne.CanvasObject] {

@@ -1,0 +1,552 @@
+// Package switchlink runs the LAN session shared by NXKit's Switch tools.
+package switchlink
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	protocol     = "1"
+	onlineFor    = 15 * time.Second
+	maxCatalog   = 8 << 20
+	maxEventBody = 4096
+)
+
+type Device struct {
+	Version  string
+	Firmware string
+	Mode     string
+	FileCopy bool
+	Storage  bool
+}
+
+type Job struct {
+	ID         uint64
+	Action     string
+	Name       string
+	Target     string
+	State      string
+	Phase      string
+	Message    string
+	Diagnostic string
+	Written    uint64
+	Total      uint64
+	SourceSize uint64
+	Progress   JobProgress
+	Canceling  bool
+	dispatched bool
+}
+
+// JobProgress contains optional measurements from newer companions.
+type JobProgress struct {
+	Reported                   bool
+	Item                       string
+	Elapsed, Rate, ReceiveRate uint64
+	Received                   uint64
+	ContentDone, ContentTotal  uint64
+	FilesDone, FilesTotal      uint64
+	FreeSpace, Capacity        uint64
+}
+
+func (j Job) Active() bool { return j.State == "queued" || j.State == "running" }
+
+type Snapshot struct {
+	Transport       string
+	USBIssue        string
+	Address         string
+	PairCode        string
+	DiscoveryName   string
+	Paired          bool
+	Connected       bool
+	Device          Device
+	Titles          []Title
+	CatalogRevision uint64
+	CatalogPending  bool
+	CatalogWarning  string
+	Job             Job
+	Diagnostics     string
+	Storage         StorageInfo
+	Inspection      PackageInspection
+	Folders         FolderListing
+}
+
+type Session struct {
+	transport string
+	usbCancel context.CancelFunc
+	server    *http.Server
+	address   string
+	pairCode  string
+	token     string
+	trust     *pairingIdentity
+	pairNonce string
+
+	discovery     *mdnsResponder
+	discoveryName string
+	usbIssue      string
+
+	mu             sync.Mutex
+	closed         bool
+	peer           string
+	lastSeen       time.Time
+	device         Device
+	pinWindow      time.Time
+	pinFailures    int
+	catalogRequest uint64
+	catalogResult  uint64
+	catalogWarning string
+	titles         []Title
+	job            Job
+	pkg            *Package
+	storage        StorageInfo
+	inspection     PackageInspection
+	inspectPkg     *Package
+	folders        FolderListing
+	events         []string
+}
+
+func LANAddresses() ([]string, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var addresses []string
+	for _, addr := range addrs {
+		ip, _, err := net.ParseCIDR(addr.String())
+		if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() {
+			addresses = append(addresses, ip.String())
+		}
+	}
+	slices.Sort(addresses)
+	return slices.Compact(addresses), nil
+}
+
+func randomHex(n int) (string, error) {
+	buffer := make([]byte, n)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buffer), nil
+}
+
+func Start(address string) (*Session, error) {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is4() || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) {
+		return nil, errors.New("select a local IPv4 address")
+	}
+	session, mux, err := newSession()
+	if err != nil {
+		return nil, err
+	}
+	session.trust, err = loadDesktopIdentity()
+	if err != nil {
+		return nil, fmt.Errorf("load Wi-Fi pairing settings: %w", err)
+	}
+	session.pairNonce, err = randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	session.pairCode = session.trust.PIN
+	listener, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
+	if err != nil {
+		return nil, err
+	}
+	session.transport = "Wi-Fi"
+	session.address = listener.Addr().String()
+	session.server = &http.Server{
+		Handler: mux, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 15 * time.Second,
+		IdleTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 8192,
+	}
+	if !ip.IsLoopback() {
+		responder, name, err := startDiscovery(listener.Addr().(*net.TCPAddr))
+		if err != nil {
+			session.note("mDNS discovery unavailable: " + err.Error())
+		} else {
+			session.discovery, session.discoveryName = responder, name
+		}
+	}
+	go session.server.Serve(listener)
+	return session, nil
+}
+
+func newSession() (*Session, *http.ServeMux, error) {
+	code, err := randomHex(6)
+	if err != nil {
+		return nil, nil, err
+	}
+	token, err := randomHex(16)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &Session{pairCode: code, token: token}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/pair/{code}", s.pair)
+	mux.HandleFunc("GET /v1/identity", s.wifiIdentity)
+	mux.HandleFunc("POST /v1/wifi/pair", s.wifiPair)
+	mux.HandleFunc("GET /v1/session/{token}/poll", s.withPeer(s.poll))
+	mux.HandleFunc("POST /v1/session/{token}/catalog/{revision}", s.withPeer(s.catalog))
+	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/status", s.withPeer(s.status))
+	mux.HandleFunc("GET /v1/session/{token}/jobs/{id}/package", s.withPeer(s.servePackage))
+	mux.HandleFunc("POST /v1/session/{token}/storage", s.withPeer(s.reportStorage))
+	mux.HandleFunc("GET /v1/session/{token}/inspect/{id}/package", s.withPeer(s.serveInspectionPackage))
+	mux.HandleFunc("POST /v1/session/{token}/inspect/{id}", s.withPeer(s.reportInspection))
+	mux.HandleFunc("POST /v1/session/{token}/folders/{id}", s.withPeer(s.reportFolders))
+	return s, mux, nil
+}
+
+func (s *Session) Close() {
+	if s.usbCancel != nil {
+		s.usbCancel()
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.closeDiscovery()
+	s.closePackage()
+	if s.inspectPkg != nil {
+		s.inspectPkg.Close()
+		s.inspectPkg = nil
+	}
+	s.mu.Unlock()
+	if s.server != nil {
+		s.server.Close()
+	}
+}
+
+func (s *Session) closeDiscovery() {
+	if s.discovery != nil {
+		s.discovery.conn.Close()
+		s.discovery = nil
+	}
+}
+
+func (s *Session) closePackage() {
+	if s.pkg != nil {
+		s.pkg.Close()
+		s.pkg = nil
+	}
+}
+
+func (s *Session) connected() bool {
+	return !s.closed && s.peer != "" && time.Since(s.lastSeen) < onlineFor
+}
+
+func (s *Session) Snapshot() Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Snapshot{
+		Transport: s.transport, USBIssue: s.usbIssue,
+		Address: s.address, PairCode: s.pairCode, DiscoveryName: s.discoveryName, Paired: s.peer != "", Connected: s.connected(), Device: s.device,
+		Titles: s.titles, CatalogRevision: s.catalogResult, CatalogPending: s.catalogRequest > s.catalogResult,
+		CatalogWarning: s.catalogWarning, Job: s.job, Diagnostics: strings.Join(s.events, "\n"),
+		Storage: s.storage, Inspection: s.inspection, Folders: s.folders,
+	}
+}
+
+func (s *Session) note(message string) {
+	const maxEvents = 80
+	if len(s.events) == maxEvents {
+		copy(s.events, s.events[1:])
+		s.events = s.events[:maxEvents-1]
+	}
+	s.events = append(s.events, time.Now().Format(time.TimeOnly)+" "+message)
+}
+
+func (s *Session) RefreshCatalog() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.catalogRequest++
+}
+
+func (s *Session) Install(path, target string) error {
+	if target != "sd" && target != "nand" {
+		return errors.New("choose SD card or internal storage")
+	}
+	pkg, err := OpenPackage(path)
+	if err != nil {
+		return err
+	}
+	return s.queue(pkg, "install", target)
+}
+
+func (s *Session) queue(pkg *Package, action, target string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.connected() || s.job.Active() {
+		pkg.Close()
+		return errors.New("connect a Switch and wait for the current operation to finish")
+	}
+	if action != "install" && !s.device.FileCopy {
+		pkg.Close()
+		return errors.New("update NXKit Companion to send files")
+	}
+	s.pkg = pkg
+	s.job = Job{ID: s.job.ID + 1, Action: action, Name: pkg.Name, Target: target, State: "queued", SourceSize: uint64(pkg.Size())}
+	s.note(jobLabel(action) + " queued")
+	return nil
+}
+
+func (s *Session) Cancel() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.job.Active() {
+		return
+	}
+	if s.job.dispatched {
+		s.job.Canceling = true
+	} else {
+		s.job.State = "canceled"
+		s.closePackage()
+	}
+	s.note(jobLabel(s.job.Action) + " cancellation requested")
+}
+
+func peerIP(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
+}
+
+func sameSecret(actual, expected string) bool {
+	return subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+}
+
+func (s *Session) pair(w http.ResponseWriter, r *http.Request) {
+	if s.trust != nil || !sameSecret(r.PathValue("code"), s.pairCode) || peerIP(r) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if !parseForm(w, r) {
+		return
+	}
+	if r.PostFormValue("protocol") != protocol {
+		http.Error(w, "Install a matching version of the NXKit companion", http.StatusConflict)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	peer := peerIP(r)
+	if s.closed || (s.peer != "" && (s.peer != peer || !s.lastSeen.IsZero())) {
+		http.Error(w, "Start a new NXKit session", http.StatusConflict)
+		return
+	}
+	if s.peer == "" {
+		s.attachPeer(r)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprint(w, s.token)
+}
+
+func (s *Session) attachPeer(r *http.Request) {
+	s.peer = peerIP(r)
+	s.device = Device{
+		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
+		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
+		Storage: r.PostFormValue("storage") == "1",
+	}
+	s.catalogRequest++
+	s.note(fmt.Sprintf("Companion %s paired on Horizon %s (%s)", s.device.Version, s.device.Firmware, s.device.Mode))
+}
+
+func (s *Session) withPeer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		valid := !s.closed && s.peer != "" && peerIP(r) == s.peer && sameSecret(r.PathValue("token"), s.token)
+		if valid {
+			s.closeDiscovery()
+			s.lastSeen = time.Now()
+		}
+		s.mu.Unlock()
+		if !valid {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		next(w, r)
+	}
+}
+
+func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.job.State == "queued":
+		s.job.dispatched = true
+		if s.job.Action == "install" {
+			fmt.Fprintf(w, "install %d %s\n%s", s.job.ID, s.job.Target, oneLine(s.job.Name, 254))
+		} else {
+			fmt.Fprintf(w, "%s %d %d\n%s", s.job.Action, s.job.ID, s.pkg.Size(), s.job.Target)
+		}
+	case s.job.Active():
+		w.WriteHeader(http.StatusNoContent)
+	case s.folders.Pending:
+		fmt.Fprintf(w, "folders %d\n%s", s.folders.Revision, s.folders.Path)
+	case s.inspection.Pending:
+		fmt.Fprintf(w, "inspect %d", s.inspection.Revision)
+	case s.catalogResult < s.catalogRequest:
+		fmt.Fprintf(w, "catalog %d", s.catalogRequest)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Session) catalog(w http.ResponseWriter, r *http.Request) {
+	revision, err := strconv.ParseUint(r.PathValue("revision"), 10, 64)
+	if err != nil || revision == 0 {
+		http.Error(w, "Invalid catalog revision", http.StatusBadRequest)
+		return
+	}
+	titles, err := decodeCatalog(http.MaxBytesReader(w, r.Body, maxCatalog))
+	if err != nil {
+		http.Error(w, "Invalid catalog", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if revision <= s.catalogRequest && revision > s.catalogResult {
+		s.titles, s.catalogResult = titles, revision
+		s.catalogWarning = oneLine(r.Header.Get("X-NXKit-Warning"), 240)
+		s.note(fmt.Sprintf("Received %d titles", len(titles)))
+		if s.catalogWarning != "" {
+			s.note(s.catalogWarning)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxEventBody)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func oneLine(s string, limit int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r == '\x7f' {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "")
+}
+
+func (s *Session) status(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
+	id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	state := r.PostFormValue("state")
+	switch state {
+	case "running", "complete", "partial", "failed", "canceled":
+	default:
+		http.Error(w, "Invalid install state", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id > 0 && id < s.job.ID && state != "running" {
+		// The desktop may already have queued the next package when a console
+		// retries delivery of the previous result.
+		fmt.Fprint(w, "continue")
+		return
+	}
+	if id == 0 || id != s.job.ID || !s.job.dispatched {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.job.Active() {
+		// The console retries a terminal status if it missed the response.
+		fmt.Fprint(w, "continue")
+		return
+	}
+	phase := oneLine(r.PostFormValue("phase"), 48)
+	if phase != s.job.Phase || state != s.job.State {
+		s.note(strings.TrimSpace(jobLabel(s.job.Action) + " " + state + " " + phase))
+	}
+	s.job.State, s.job.Phase = state, phase
+	s.job.Written, _ = strconv.ParseUint(r.PostFormValue("written"), 10, 64)
+	s.job.Total, _ = strconv.ParseUint(r.PostFormValue("total"), 10, 64)
+	s.job.Message = oneLine(r.PostFormValue("message"), 384)
+	s.job.Diagnostic = oneLine(r.PostFormValue("diagnostic"), 1024)
+	if elapsed, err := strconv.ParseUint(r.PostFormValue("elapsed"), 10, 63); err == nil {
+		value := func(key string) uint64 {
+			number, err := strconv.ParseUint(r.PostFormValue(key), 10, 63)
+			if err != nil {
+				return 0
+			}
+			return number
+		}
+		contentTotal, filesTotal, capacity := value("content_total"), value("files_total"), value("capacity")
+		s.job.Progress = JobProgress{
+			Reported: true, Item: oneLine(r.PostFormValue("item"), 80), Elapsed: elapsed,
+			Rate: value("rate"), ReceiveRate: value("receive_rate"), Received: value("received"),
+			ContentDone: min(value("content_done"), contentTotal), ContentTotal: contentTotal,
+			FilesDone: min(value("files_done"), filesTotal), FilesTotal: filesTotal,
+			FreeSpace: min(value("free"), capacity), Capacity: capacity,
+		}
+	}
+	if !s.job.Active() {
+		s.job.Canceling = false
+		s.closePackage()
+		if s.inspectPkg != nil && s.job.Action == "install" {
+			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}
+		}
+		if s.job.Action == "install" && (state == "complete" || state == "partial") {
+			s.catalogRequest++
+		}
+		if s.job.Diagnostic != "" {
+			s.note(s.job.Diagnostic)
+		}
+	}
+	if s.job.Canceling {
+		fmt.Fprint(w, "cancel")
+		return
+	}
+	fmt.Fprint(w, "continue")
+}
+
+func (s *Session) servePackage(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	s.mu.Lock()
+	pkg := s.pkg
+	allowed := id == s.job.ID && s.job.State == "running" && pkg != nil
+	s.mu.Unlock()
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
+	serveSelectedPackage(w, r, pkg, fmt.Sprintf("\"package-%d\"", id))
+}
+
+func serveSelectedPackage(w http.ResponseWriter, r *http.Request, pkg *Package, etag string) {
+	if err := pkg.verify(); err != nil {
+		http.Error(w, "File source changed or became unavailable", http.StatusPreconditionFailed)
+		return
+	}
+	if r.Header.Get("Range") == "" {
+		http.Error(w, "A byte range is required", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("ETag", etag)
+	http.ServeContent(w, r, pkg.Name, time.Time{}, io.NewSectionReader(pkg, 0, pkg.Size()))
+}

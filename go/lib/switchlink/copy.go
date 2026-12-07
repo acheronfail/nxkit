@@ -1,0 +1,79 @@
+package switchlink
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+func (s *Session) CopyFile(path, folder string) error {
+	name := filepath.Base(path)
+	folder = strings.Trim(strings.TrimPrefix(strings.TrimSpace(folder), "sdmc:"), "/")
+	destination := name
+	if folder != "" {
+		destination = folder + "/" + name
+	}
+	if !validSDPath(destination) {
+		return errors.New("enter an SD folder with a valid path and choose a file with a valid filename")
+	}
+	pkg, err := openTransferParts(name, []string{path}, true)
+	if err != nil {
+		return err
+	}
+	return s.queue(pkg, "copy", destination)
+}
+
+func (s *Session) UpdateCompanion(path string) error {
+	name := filepath.Base(path)
+	if !strings.EqualFold(filepath.Ext(name), ".nro") {
+		return errors.New("choose a companion NRO")
+	}
+	pkg, err := openTransferParts(name, []string{path}, false)
+	if err != nil {
+		return err
+	}
+	if pkg.Size() > 64<<20 {
+		pkg.Close()
+		return errors.New("companion NRO exceeds 64 MiB")
+	}
+	var magic [4]byte
+	if _, err := pkg.ReadAt(magic[:], 16); err != nil || string(magic[:]) != "NRO0" {
+		pkg.Close()
+		return errors.New("the selected file is not an NRO")
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.NewSectionReader(pkg, 0, pkg.Size())); err != nil {
+		pkg.Close()
+		return err
+	}
+	return s.queue(pkg, "update", hex.EncodeToString(hash.Sum(nil)))
+}
+
+func validSDPath(path string) bool {
+	if len(path) == 0 || len(path) > 384 || !utf8.ValidString(path) {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || len(part) > 255 || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") ||
+			strings.ContainsAny(part, "\\:*?\"<>|") ||
+			strings.ContainsFunc(part, func(c rune) bool { return c < ' ' || c == 0x7f }) {
+			return false
+		}
+	}
+	return true
+}
+
+func jobLabel(action string) string {
+	switch action {
+	case "copy":
+		return "File copy"
+	case "update":
+		return "Companion update"
+	default:
+		return "Install"
+	}
+}

@@ -38,6 +38,13 @@ jobs:
             go/lib/hacbrewpack/assets/main.nso
           if-no-files-found: error
 
+      - name: Upload NXKit companion
+        uses: actions/upload-artifact@v6
+        with:
+          name: nxkit_companion
+          path: go/gui/nxkit-companion.nro
+          if-no-files-found: error
+
   test:
     name: test
     needs: generated-assets
@@ -112,6 +119,12 @@ jobs:
         with:
           name: go_hacbrewpack_assets
           path: go/lib/hacbrewpack/assets
+
+      - name: Download NXKit companion
+        uses: actions/download-artifact@v7
+        with:
+          name: nxkit_companion
+          path: go/gui
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'

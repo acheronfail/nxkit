@@ -46,5 +46,9 @@ plutil -create xml1 "$plist"
 /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.utilities" "$plist"
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$plist"
 
+/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Discover and pair with your Switch on the local network." "$plist"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$plist"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _nxkit._tcp" "$plist"
+
 tar -czf "dist/NXKit-${platform}-${arch}.app.tar.gz" -C dist NXKit.app
 echo "Packaged dist/NXKit-${platform}-${arch}.app.tar.gz"

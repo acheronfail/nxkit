@@ -66,7 +66,7 @@ bench:
     cd "{{ go_dir }}" && go test -bench=. github.com/acheronfail/nxkit/...
 
 build:
-    cd "{{ go_dir }}" && go build -ldflags '{{ goLdflags }}' -o nxkit main.go
+    cd "{{ go_dir }}" && go build $(test ! -f gui/nxkit-companion.nro || printf -- "-tags=nxkit_companion") -ldflags '{{ goLdflags }}' -o nxkit main.go
 
 [linux]
 package:
@@ -81,7 +81,7 @@ package:
     cd "{{ go_dir }}" && bash ./scripts/package-windows.sh
 
 run *args:
-    cd "{{ go_dir }}" && go run -ldflags '{{ goLdflags }}' main.go {{ args }}
+    cd "{{ go_dir }}" && go run $(test ! -f gui/nxkit-companion.nro || printf -- "-tags=nxkit_companion") -ldflags '{{ goLdflags }}' main.go {{ args }}
 
 dev *args:
     cd "{{ go_dir }}" && reflex -d none -sr '\.go$' -- sh -c 'cd .. && just run {{ args }}'
@@ -105,7 +105,13 @@ vendor-nro: _nxkit_image
 vendor-hacbrewpack: _nxkit_image
     docker run --rm -v "$PWD/vendor/hacbrewpack:/src" {{ nxkit_image }} bash -c '(cd /src; make clean_full; make)'
 
-go-assets: vendor-nro
+# Use the existing local toolchain image when available.
+companion:
+    @docker image inspect {{ nxkit_image }} >/dev/null 2>&1 || just _nxkit_image
+    docker run --rm --platform linux/amd64 --network none --entrypoint make -v "$PWD/switch:/src" -w /src {{ nxkit_image }}
+    cp switch/nxkit-companion.nro go/gui/nxkit-companion.nro
+
+go-assets: vendor-nro companion
 
 fetch-titles:
     cd legacy && npm exec tsx ../vendor/tinfoil/update.ts

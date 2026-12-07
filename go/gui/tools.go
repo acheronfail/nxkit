@@ -40,6 +40,7 @@ func defaultToolsTabDependencies() toolsTabDependencies {
 type toolsTab struct {
 	content     fyne.CanvasObject
 	refreshKeys func()
+	close       func()
 }
 
 type fileTool struct {
@@ -112,9 +113,11 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 		},
 	}, deps)
 
+	live, browse, install, send := newSwitchTools(deps)
 	workspace := newToolsWorkspace(
 		toolsPickerGroup{heading: "Split & rejoin", panes: []*fileToolPane{split, merge}},
 		toolsPickerGroup{heading: "Apps & packages", panes: []*fileToolPane{newNROInspector(deps), compress, decompress}},
+		toolsPickerGroup{heading: "Connected Switch", panes: []*fileToolPane{browse, install, send}},
 	)
-	return toolsTab{content: workspace, refreshKeys: compress.refresh}
+	return toolsTab{content: workspace, refreshKeys: compress.refresh, close: live.close}
 }

@@ -108,3 +108,4 @@ legacy/scripts/bench100m.js
 go/dist/
 resources.json
 *.nacp
+/go/gui/nxkit-companion.nro

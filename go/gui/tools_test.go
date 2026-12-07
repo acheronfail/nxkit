@@ -257,16 +257,31 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	window := test.NewTempWindow(t, tabs.content)
 	window.Resize(fyne.NewSize(480, 500))
 	tap := func(label string) { test.Tap(findVisibleButtonByText(t, tab, label)) }
+	countIndicators := func() int {
+		count := 0
+		visitTabWidgets(tab, func(object fyne.CanvasObject) {
+			if _, ok := object.(*widget.Activity); ok {
+				count++
+			}
+			if label, ok := object.(*widget.Label); ok {
+				require.NotEqual(t, "Running", label.Text)
+			}
+		})
+		return count
+	}
 	require.Zero(t, visibleButtonCountByText(tab, "Activity"))
+	require.Zero(t, countIndicators())
 	tap("Choose file…")
 	tap("Split")
 	waitForClosed(t, splitStarted, "the split to start")
+	require.Equal(t, 1, countIndicators())
 
 	tap("Decompress NSZ")
 	tap("Choose NSZ…")
 	requireTabLabel(t, tab, "game.nsz")
 	tap("Decompress")
 	waitForClosed(t, decompressStarted, "decompression to start")
+	require.Equal(t, 2, countIndicators())
 
 	tabs.SelectIndex(1)
 	close(reportSplit)
@@ -295,10 +310,12 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	waitForClosed(t, splitCanceled, "cancellation of the split")
 	applyUIUpdate(t, updates)
 	requireTabLabel(t, tab, "Canceled")
+	require.Equal(t, 1, countIndicators())
 
 	close(finishDecompress)
 	applyUIUpdate(t, updates)
 	requireTabLabel(t, tab, "Canceled")
+	require.Zero(t, countIndicators())
 	require.Empty(t, revealed, "background completion revealed an output")
 	tap("Activity (2)")
 	tap("Decompress NSZ · Complete")
@@ -355,10 +372,14 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 			require.Equal(t, splitPosition.X, mergePosition.X)
 		}
 		var pickerSurface *panelBackground
+		var pickerScroll *container.Scroll
 		headings := make(map[string]*widget.RichText)
 		visitTabWidgets(tab, func(object fyne.CanvasObject) {
 			if surface, ok := object.(*panelBackground); ok && surface.fillName == panelSurfaceColor && pickerSurface == nil {
 				pickerSurface = surface
+			}
+			if scroll, ok := object.(*container.Scroll); ok && pickerScroll == nil {
+				pickerScroll = scroll
 			}
 			if heading, ok := object.(*widget.RichText); ok {
 				headings[heading.String()] = heading
@@ -368,9 +389,14 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		require.NotNil(t, headings["SPLIT & REJOIN"])
 		packageHeading := headings["APPS & PACKAGES"]
 		require.NotNil(t, packageHeading)
-		pickerBottom := driver.AbsolutePositionForObject(pickerSurface).Y + pickerSurface.Size().Height
+		require.NotNil(t, pickerScroll)
 		lastChoiceBottom := driver.AbsolutePositionForObject(decompress).Y + decompress.Size().Height
-		require.Less(t, lastChoiceBottom, pickerBottom, "picker surface should enclose all tool choices")
+		if width == 480 {
+			require.Greater(t, pickerScroll.Content.Size().Height, pickerScroll.Size().Height)
+		} else {
+			pickerBottom := driver.AbsolutePositionForObject(pickerSurface).Y + pickerSurface.Size().Height
+			require.Less(t, lastChoiceBottom, pickerBottom, "the desktop picker should enclose all tool choices")
+		}
 		require.Less(t, mergePosition.Y+merge.Size().Height, driver.AbsolutePositionForObject(packageHeading).Y,
 			"package conversion should start below the split and rejoin group")
 		drop(merge, folder)
@@ -382,6 +408,16 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		requireTabLabel(t, tab, "replacement.00")
 		requireTabLabel(t, tab, "replacement")
 		require.Zero(t, visibleButtonCountByText(tab, "Cancel"))
+
+		switchHeading := headings["CONNECTED SWITCH"]
+		require.NotNil(t, switchHeading)
+		require.Greater(t, driver.AbsolutePositionForObject(switchHeading).Y, lastChoiceBottom)
+		pickerScroll.ScrollToBottom()
+		send := findVisibleButtonByText(t, tab, "Send files")
+		require.True(t, positionInObject(driver.AbsolutePositionForObject(send).Add(fyne.NewPos(5, 5)), pickerScroll))
+		drop(send, replacement)
+		requireTabLabel(t, tab, "No file selected")
+		requireTabLabel(t, tab, "Connect a Switch to send files.")
 	}
 }
 
@@ -550,6 +586,9 @@ func findButtonsByText(object fyne.CanvasObject, text string) []*widget.Button {
 	}
 	if scroll, ok := object.(*container.Scroll); ok {
 		return findButtonsByText(scroll.Content, text)
+	}
+	if themed, ok := object.(*container.ThemeOverride); ok {
+		return findButtonsByText(themed.Content, text)
 	}
 	if container, ok := object.(*fyne.Container); ok {
 		for _, child := range container.Objects {

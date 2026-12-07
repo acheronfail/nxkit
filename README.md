@@ -8,6 +8,7 @@ An application intended to bring some commonly needed tools for Nintendo Switch 
 - 🔎️ exploring NAND dumps
 - 🔪️ splitting/merging NSPs
 - 🗜️ compressing/decompressing NSZs
+- Browse installed titles and stream-install packages over USB or Wi-Fi with the [NXKit companion](switch/README.md)
 
 Hopefully it's helpful to you!
 

@@ -1,0 +1,98 @@
+# NXKit Companion
+
+The companion runs on a homebrew-enabled Switch. It provides the installed-title
+catalog and streams packages from NXKit on the desktop over USB or the local
+network.
+
+## Build
+
+Run `just companion` from the repo root with Docker running. It builds
+`switch/nxkit-companion.nro` and copies it into the Go build. The `just run`,
+`just build`, and packaging recipes embed the NRO when that copy is present.
+With a local devkitPro setup, `make -C switch` builds the NRO directly and
+requires libnx, Switch curl, zlib, and zstd.
+
+The NRO embeds `icon.jpg`, a 256 × 256 JPEG of the
+[desktop app icon](../go/resources/nxkit-icon-subtle-256.png) on a black background.
+
+## Connect and use
+
+Put `nxkit-companion.nro` in the SD card's `switch` folder and open it from
+Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
+
+- **USB** Select **USB** in NXKit, connect a data cable, choose **Connect USB**, and press
+  **Y** in the companion. USB uses the cable for the entire session and needs
+  neither a network nor a pairing code.
+- **Wi-Fi** Select **Wi-Fi**, choose the computer's local IP, and select **Start Wi-Fi pairing**.
+  Press **A** in the companion to find NXKit over mDNS. Enter the four-digit
+  code the first time you pair with a computer. The companion saves a separate
+  credential on the SD card for future sessions. Press **X** to enter `hostname:port` or
+  `ip:port` manually.
+
+Use **Browse installed titles** to view content records. In **Install titles**,
+choose an NSP, NSZ, XCI, XCZ, or the first part of a split package, select a
+destination, and start the install. Companion 1.8 reports free space on both
+destinations. The preflight estimates space for missing content, including the
+reconstructed size of compressed files. NXKit disables a destination when that
+estimate exceeds its free space. The Switch checks the content required by the
+title metadata during installation.
+
+In **Send files**, choose a local file and select **Choose SD folder** to browse
+the Switch SD card. The default folder is `/switch`. You can also enter a path
+to a new folder, which NXKit creates when sending the file. If the file already
+exists on the SD card, choose another filename or folder.
+
+Choose **Update companion** in the same tool to send a newer NXKit Companion
+NRO over USB or Wi-Fi. The running app verifies the new file before it replaces
+its NRO. When the transfer completes, exit and reopen NXKit Companion from
+Homebrew Menu to use the update.
+
+If the companion stays at **Detached** with a USB-C to USB-C cable, try a
+data-capable USB-A to USB-C cable. Use a USB-A adapter or hub if the computer
+only has USB-C ports. A cable can work in Hekate and still fail to establish
+a data connection in Horizon, as [reported for Atmosphère's USB File Transfer](https://github.com/Atmosphere-NX/Atmosphere/issues/2357).
+
+On Windows, if libusb cannot open the device, use [Zadig](https://zadig.akeo.ie/)
+to select WinUSB for the **NXKit Companion** interface while USB mode is active.
+On Linux, the user running NXKit needs access to the companion's
+`057e:3000` USB device.
+
+The desktop serves only the package selected for the current job. The companion
+requests byte ranges and processes them directly into Horizon content storage.
+Both screens show the current phase, per-file and overall content progress,
+transfer speed, elapsed time, and free space on the selected destination.
+The overall bar counts the content referenced by the package metadata, including
+content verified for reuse. The received byte count measures data streamed from
+the desktop, which can differ from processed content bytes for compressed packages
+and reinstalls. The desktop disables cancellation when the companion reaches
+ticket import or commit.
+
+## Device diagnostics
+
+**Copy diagnostics** under **Tools → Connected Switch** copies the session timeline and
+Horizon service result codes. For a read-only terminal session, run
+`cd go && go run ./cmd/switchprobe -listen <desktop-ip>` and pair as usual.
+For USB, run `cd go && go run ./cmd/switchprobe -usb` and press **Y** in the
+companion.
+The probe prints the catalog on stdout and diagnostics on stderr.
+
+For Wi-Fi, NXKit answers IPv4 mDNS queries for `_nxkit._tcp.local.` on the selected
+interface while waiting to pair. Discovery shares only the hostname and
+connection endpoint. The HTTP listener binds to the selected desktop address.
+NXKit keeps a stable four-digit code for initial pairing and limits incorrect
+attempts. After that the companion authenticates with a saved credential and
+gets a fresh session token. The transport uses plain HTTP on a trusted LAN.
+The companion polls for catalog or install commands, returns catalog and job
+status, and fetches the active package using HTTP ranges. Disconnect or close NXKit to end the connection.
+
+USB uses the same session commands through a vendor-specific bulk interface,
+with each request and response framed on the cable. The desktop opens no
+network listener for USB sessions. The interface identifies as NXKit Companion
+with class, subclass, and protocol `ff/4e/58` under the libnx homebrew device
+ID `057e:3000`.
+
+For the first console run, pair and compare the catalog with the HOME menu,
+then stream a known-good NSP to SD. Confirm the visible and launchable result
+before trying NSZ, XCI, XCZ, split packages, and a file larger than 4 GiB. Test
+cancellation and a dropped connection with a disposable fixture before testing
+an internal-storage install.

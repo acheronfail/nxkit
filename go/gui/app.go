@@ -90,9 +90,12 @@ func StartGuiApp(options Options) {
 			payloadInjector.stopWatching()
 		}
 	}
-	nxkitApp.Lifecycle().SetOnStopped(payloadInjector.stopWatching)
+	nxkitApp.Lifecycle().SetOnStopped(func() {
+		payloadInjector.stopWatching()
+		toolsView.close()
+	})
 
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= len(tabs.items); i++ {
 		index := i - 1
 		key := fyne.KeyName(fmt.Sprintf("%d", i))
 		mainWindow.Canvas().AddShortcut(&desktop.CustomShortcut{KeyName: key, Modifier: fyne.KeyModifierControl}, func(fyne.Shortcut) {

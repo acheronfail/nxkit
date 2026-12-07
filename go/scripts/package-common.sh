@@ -24,5 +24,9 @@ nxkit_binary_name() {
 
 nxkit_build_binary() {
   local binary="$1"
-  go build -trimpath -ldflags "${NXKIT_GO_PACKAGE_LDFLAGS:?NXKIT_GO_PACKAGE_LDFLAGS must be set by the justfile}" -o "dist/${binary}" main.go
+  local tags=()
+  if [[ -f gui/nxkit-companion.nro ]]; then
+    tags=(-tags=nxkit_companion)
+  fi
+  go build "${tags[@]}" -trimpath -ldflags "${NXKIT_GO_PACKAGE_LDFLAGS:?NXKIT_GO_PACKAGE_LDFLAGS must be set by the justfile}" -o "dist/${binary}" main.go
 }
