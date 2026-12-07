@@ -1,0 +1,526 @@
+package gui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"github.com/acheronfail/nxkit/lib/keys"
+)
+
+type fileToolResult struct {
+	path    string
+	message string
+}
+
+type fileToolPhase uint8
+
+const (
+	toolRunning fileToolPhase = iota
+	toolCanceling
+	toolComplete
+	toolCanceled
+	toolFailed
+)
+
+type fileToolJob struct {
+	phase     fileToolPhase
+	inputName string
+	progress  string
+	inPlace   bool
+	cancel    context.CancelFunc
+}
+
+func (job *fileToolJob) running() bool {
+	return job != nil && (job.phase == toolRunning || job.phase == toolCanceling)
+}
+
+func (job *fileToolJob) activityStatus() string {
+	switch job.phase {
+	case toolRunning:
+		return job.progress
+	case toolCanceling:
+		return "Canceling…"
+	case toolComplete:
+		return "Complete"
+	case toolCanceled:
+		return "Canceled"
+	case toolFailed:
+		return "Failed"
+	}
+	return ""
+}
+
+type toolProgressLayout struct{}
+
+func (toolProgressLayout) MinSize([]fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(0, 8)
+}
+
+func (toolProgressLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, object := range objects {
+		object.Resize(size)
+	}
+}
+
+type fileToolPane struct {
+	*toolDropTarget
+	title        string
+	description  string
+	job          *fileToolJob
+	refresh      func()
+	onLayout     func()
+	onActivity   func()
+	showFeedback func()
+}
+
+func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
+	pane := &fileToolPane{title: tool.title, description: tool.description}
+	var inputPath, outputPath string
+	var inputName string
+
+	input := newPathLabel("")
+	output := newPathLabel("")
+	folder := newPathLabel("")
+	folderLabel := widget.NewLabel("Save in")
+	status := toolHeading("")
+	status.Hide()
+	message := toolText("")
+	message.Hide()
+	setMessage := func(text string) {
+		message.SetText(text)
+		setToolVisible(message, text != "")
+	}
+	publishActivity := func() {
+		if pane.onActivity != nil {
+			pane.onActivity()
+		}
+	}
+
+	progress := widget.NewProgressBar()
+	progress.TextFormatter = func() string { return "" }
+	progress.Hide()
+	busy := widget.NewProgressBarInfinite()
+	busy.Hide()
+	progressArea := container.New(toolProgressLayout{}, progress, busy)
+	progressArea.Hide()
+	feedback := container.New(layout.NewCustomPaddedVBoxLayout(4), status, progressArea, message)
+
+	keepLabel := "Keep original file"
+	if tool.mergeFolder {
+		keepLabel = "Keep original parts"
+	}
+	archive := widget.NewCheck("Save parts in a Switch archive folder", nil)
+	format := widget.NewAccordion(widget.NewAccordionItem("Split format", archive))
+	format.Hidden = !tool.archive
+	keep := widget.NewCheck(keepLabel, nil)
+	keep.SetChecked(true)
+	keep.Hidden = tool.inPlace == ""
+	originals := toolText(tool.inPlace)
+	controls := container.NewVBox(keep, format)
+	keyMessage := toolText("Add prod.keys in Settings to continue.")
+
+	run := widget.NewButton(tool.runText, nil)
+	run.Importance = widget.HighImportance
+	reveal := widget.NewButtonWithIcon("Show output", theme.FolderOpenIcon(), nil)
+	reveal.Importance = widget.HighImportance
+	stop := widget.NewButton("Cancel", nil)
+	clear := widget.NewButton("Clear", nil)
+	clear.Importance = widget.LowImportance
+
+	details := container.NewVBox(toolHeading("File details"), container.New(layout.NewFormLayout(),
+		widget.NewLabel("Input"), input,
+		widget.NewLabel(tool.outputLabel), output,
+		folderLabel, folder,
+	))
+	options := container.NewVBox(widget.NewSeparator(), controls, originals)
+	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, reveal, clear)
+	dropHint := toolHeading("Drop a file here")
+	if tool.mergeFolder {
+		dropHint.SetText("Drop the first part or a folder containing 00")
+	}
+
+	var choose, chooseFolder, openSettings *widget.Button
+	var picker *fyne.Container
+	var body *fyne.Container
+	var formOrder, feedbackOrder []fyne.CanvasObject
+	currentlyHasKeys := func() bool { return state != nil && state.Keys != nil }
+	needsNewInput := func() bool {
+		job := pane.job
+		return job != nil && job.inPlace && (job.phase == toolFailed || job.phase == toolCanceled)
+	}
+	pane.refresh = func() {
+		job := pane.job
+		running := job.running()
+		completed := job != nil && job.phase == toolComplete
+		hasSelection := inputPath != ""
+		missingKeys := tool.needsKeys && !currentlyHasKeys()
+		formEditable := !running && !completed && !needsNewInput()
+		showOriginals := !completed && !needsNewInput() && tool.inPlace != "" && !keep.Checked
+		showControls := formEditable && (tool.archive || tool.inPlace != "")
+		setToolVisible(originals, showOriginals)
+		setToolVisible(controls, showControls)
+		setToolVisible(options, hasSelection && (showControls || showOriginals))
+		setToolVisible(keyMessage, missingKeys && !running && !completed)
+		setToolVisible(picker, !running)
+		setToolVisible(dropHint, !hasSelection)
+		setToolVisible(choose, !missingKeys)
+		if openSettings != nil {
+			setToolVisible(openSettings, missingKeys && !running && !completed)
+		}
+		setToolVisible(details, hasSelection)
+		setToolVisible(actions, hasSelection)
+		setToolVisible(feedback, status.Visible() || progressArea.Visible() || message.Visible())
+		setToolVisible(run, formEditable)
+		setToolVisible(clear, !running)
+		setToolVisible(stop, running)
+		setToolVisible(reveal, completed)
+		folderText := "Save in"
+		if completed {
+			folderText = "Saved in"
+		}
+		folderLabel.SetText(folderText)
+		chooseText := tool.chooseText
+		if hasSelection {
+			chooseText = "Change" + tool.chooseText[len("Choose"):]
+		}
+		choose.SetText(chooseText)
+		chooseImportance := widget.HighImportance
+		if hasSelection {
+			chooseImportance = widget.MediumImportance
+		}
+		if choose.Importance != chooseImportance {
+			choose.Importance = chooseImportance
+			choose.Refresh()
+		}
+		clearText := "Clear"
+		if job != nil && !running {
+			clearText = "Start over"
+		}
+		clear.SetText(clearText)
+		setToolEnabled(choose, !running && !missingKeys)
+		if chooseFolder != nil {
+			setToolEnabled(chooseFolder, !running)
+		}
+		setToolEnabled(archive, formEditable)
+		setToolEnabled(keep, formEditable)
+		setToolEnabled(run, hasSelection && outputPath != "" && !missingKeys)
+		setToolEnabled(stop, running && job.phase != toolCanceling)
+		importance := widget.HighImportance
+		if !keep.Checked {
+			importance = widget.DangerImportance
+		}
+		if run.Importance != importance {
+			run.Importance = importance
+			run.Refresh()
+		}
+		body.Objects = formOrder
+		if running || completed {
+			body.Objects = feedbackOrder
+		}
+		publishActivity()
+		if pane.onLayout != nil {
+			pane.onLayout()
+		}
+	}
+
+	reset := func() {
+		inputPath, outputPath, inputName = "", "", ""
+		pane.job = nil
+		status.Hide()
+		setMessage("")
+		keep.SetChecked(true)
+		archive.SetChecked(false)
+	}
+	showOutput := func() {
+		output.SetText(filepath.Base(outputPath))
+		folder.SetText(filepath.Dir(outputPath))
+	}
+	updateOutput := func() {
+		if inputPath == "" {
+			return
+		}
+		outputPath, _ = tool.outputPath(inputPath, archive.Checked)
+		showOutput()
+		status.Hide()
+		setMessage(toolOutputIssue(outputPath, archive.Checked))
+		pane.refresh()
+	}
+	pick := func(selected string) {
+		if pane.job.running() {
+			setMessage("Wait for this job to finish before choosing another file.")
+			pane.refresh()
+			return
+		}
+		valid, err := toolInputPath(selected, tool.mergeFolder)
+		if err == nil {
+			_, err = tool.outputPath(valid, false)
+		}
+		if err != nil {
+			if pane.job == nil {
+				reset()
+			}
+			setMessage("Choose a different input. " + err.Error())
+			pane.refresh()
+			return
+		}
+		reset()
+		inputPath, inputName = valid, filepath.Base(selected)
+		if tool.mergeFolder && inputName == "00" && selected == valid {
+			inputName = "00 in " + filepath.Base(filepath.Dir(selected))
+		}
+		input.SetText(inputName)
+		updateOutput()
+	}
+
+	choose = widget.NewButtonWithIcon(tool.chooseText, theme.FileIcon(), func() { deps.chooseFile(tool.chooseText, tool.filters, pick) })
+	picker = container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose)
+	if tool.mergeFolder {
+		chooseFolder = widget.NewButtonWithIcon("Choose folder…", theme.FolderOpenIcon(), func() {
+			deps.chooseFolder("Choose a folder containing 00", pick)
+		})
+		picker.Add(chooseFolder)
+	}
+	if tool.needsKeys && deps.openSettings != nil {
+		openSettings = widget.NewButton("Open Settings", deps.openSettings)
+		openSettings.Importance = widget.HighImportance
+		picker.Add(openSettings)
+	}
+
+	archive.OnChanged = func(bool) {
+		if inputPath != "" && !pane.job.running() {
+			pane.job = nil
+			updateOutput()
+		}
+	}
+	keep.OnChanged = func(bool) { pane.refresh() }
+	clear.OnTapped = func() {
+		reset()
+		pane.refresh()
+		restoreToolFocus(clear, choose)
+	}
+	stop.OnTapped = func() {
+		job := pane.job
+		if job == nil || job.phase != toolRunning {
+			return
+		}
+		job.phase = toolCanceling
+		status.SetText("Canceling…")
+		job.cancel()
+		pane.refresh()
+	}
+	reveal.OnTapped = func() {
+		if err := deps.reveal(outputPath); err != nil {
+			setMessage("Couldn’t show the output. " + err.Error())
+			pane.refresh()
+		}
+	}
+
+	run.OnTapped = func() {
+		if pane.job.running() || inputPath == "" || outputPath == "" ||
+			(pane.job != nil && pane.job.phase == toolComplete) || needsNewInput() {
+			return
+		}
+		var keyset *keys.Keys
+		if tool.needsKeys {
+			if !currentlyHasKeys() {
+				pane.refresh()
+				return
+			}
+			keyset = state.Keys
+		}
+
+		asArchive, inPlace := archive.Checked, !keep.Checked
+		selectedInput, expectedOutput := inputPath, outputPath
+		if issue := toolOutputIssue(expectedOutput, asArchive); issue != "" {
+			setMessage(issue)
+			pane.refresh()
+			return
+		}
+		start := func() {
+			if pane.job.running() || inputPath != selectedInput || outputPath != expectedOutput ||
+				archive.Checked != asArchive || !keep.Checked != inPlace {
+				return
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			job := &fileToolJob{phase: toolRunning, inputName: inputName, progress: "Starting…", inPlace: inPlace, cancel: cancel}
+			pane.job = job
+			setMessage("")
+			status.SetText(tool.runningText + "…")
+			status.Show()
+			progressArea.Show()
+			busy.Show()
+			pane.refresh()
+			if pane.showFeedback != nil {
+				pane.showFeedback()
+			}
+			restoreToolFocus(run, stop)
+
+			go func() {
+				defer cancel()
+				var lastUpdate time.Time
+				result, err := tool.run(ctx, selectedInput, asArchive, inPlace, keyset, func(done, total int64) {
+					if done != 0 && done < total && time.Since(lastUpdate) < 80*time.Millisecond {
+						return
+					}
+					lastUpdate = time.Now()
+					deps.updateUI(func() {
+						if pane.job != job || job.phase != toolRunning {
+							return
+						}
+						if total <= 0 || done >= total {
+							job.progress = "Finalizing…"
+							status.SetText("Finalizing output…")
+							progress.Hide()
+							busy.Show()
+						} else {
+							busy.Hide()
+							fraction := float64(done) / float64(total)
+							job.progress = fmt.Sprintf("%d%%", int(fraction*100))
+							progress.SetValue(fraction)
+							progress.Show()
+							status.SetText(fmt.Sprintf("%s · %s · %s of %s", tool.runningText, job.progress, formatBytes(done), formatBytes(total)))
+						}
+						publishActivity()
+					})
+				})
+				deps.updateUI(func() {
+					busy.Hide()
+					progress.Hide()
+					progressArea.Hide()
+					setMessage("")
+					switch {
+					case err == nil:
+						job.phase = toolComplete
+						outputPath = result.path
+						showOutput()
+						status.SetText(tool.successText)
+						setMessage(result.message)
+					case errors.Is(err, context.Canceled):
+						job.phase = toolCanceled
+						status.SetText("Canceled")
+					default:
+						job.phase = toolFailed
+						status.SetText(tool.failureText)
+						setMessage(err.Error())
+					}
+					if needsNewInput() {
+						warning := "Check your files before continuing. The original may have changed and the output may be incomplete."
+						if message.Text != "" {
+							warning = message.Text + "\n" + warning
+						}
+						setMessage(warning)
+					}
+					pane.refresh()
+					next := run
+					if job.phase == toolComplete {
+						next = reveal
+					} else if needsNewInput() {
+						next = choose
+					}
+					restoreToolFocus(stop, next)
+				})
+			}()
+		}
+		if inPlace {
+			confirm := dialog.NewConfirm(tool.runText+" in place?", tool.inPlace+" Canceling can leave the original changed.", func(ok bool) {
+				if ok {
+					start()
+				}
+			}, mainWindow)
+			confirm.SetDismissText("Cancel")
+			confirm.SetConfirmText(tool.runText + " in place")
+			confirm.SetConfirmImportance(widget.DangerImportance)
+			confirm.Show()
+			return
+		}
+		start()
+	}
+
+	inputPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, keyMessage, picker))
+	formOrder = []fyne.CanvasObject{inputPanel, options, feedback, actions}
+	feedbackOrder = []fyne.CanvasObject{feedback, actions, inputPanel, options}
+	body = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), formOrder...)
+	pane.toolDropTarget = newToolDropTarget(body, pick)
+	pane.onInvalid = func(text string) {
+		setMessage(text)
+		pane.refresh()
+	}
+	pane.refresh()
+	return pane
+}
+
+func toolInputPath(path string, allowFolder bool) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if allowFolder && info.IsDir() {
+		part := filepath.Join(path, "00")
+		if info, err := os.Stat(part); err == nil && info.Mode().IsRegular() {
+			return part, nil
+		}
+		return "", fmt.Errorf("pick a folder containing a part named 00")
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("choose a regular file")
+	}
+	return path, nil
+}
+
+func toolOutputIssue(path string, archive bool) string {
+	if archive {
+		path = filepath.Dir(path)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Sprintf("%s already exists. Move or rename it, then try again.", filepath.Base(path))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err.Error()
+	}
+	return ""
+}
+
+func toolText(text string) *widget.Label {
+	label := widget.NewLabel(text)
+	label.Wrapping = fyne.TextWrapWord
+	return label
+}
+
+func toolHeading(text string) *widget.Label {
+	label := toolText(text)
+	label.TextStyle.Bold = true
+	return label
+}
+
+func setToolVisible(object fyne.CanvasObject, visible bool) {
+	if visible {
+		object.Show()
+	} else {
+		object.Hide()
+	}
+}
+
+func setToolEnabled(widget fyne.Disableable, enabled bool) {
+	if enabled {
+		widget.Enable()
+	} else {
+		widget.Disable()
+	}
+}
+
+func restoreToolFocus(from, to *widget.Button) {
+	if app := fyne.CurrentApp(); app != nil {
+		if c := app.Driver().CanvasForObject(from); c != nil && c.Focused() == from {
+			c.Focus(to)
+		}
+	}
+}

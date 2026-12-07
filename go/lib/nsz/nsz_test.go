@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -113,6 +114,9 @@ func TestNSPCompressDecompressRoundTrip(t *testing.T) {
 
 	if err := CompressNSPWithProgressContext(context.Background(), nspPath, nszPath, keys.Keys{}, nil); err != nil {
 		t.Fatalf("CompressNSPWithProgressContext() error = %v", err)
+	}
+	if err := CompressNSPWithProgressContext(context.Background(), nspPath, nszPath, keys.Keys{}, nil); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("compressing into existing output = %v, want file exists", err)
 	}
 	assertPFS0Entry(t, nszPath, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ncz", nil)
 	assertPFS0Entry(t, nszPath, "note.txt", note)

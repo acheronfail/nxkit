@@ -6,7 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/acheronfail/nxkit/lib/fat/backend"
@@ -15,34 +15,35 @@ import (
 
 func NewDumpBackend(path string, readOnly bool) (backend.Storage, error) {
 	if strings.HasSuffix(path, ".00") {
-		// Extract the base path without the .00 extension
-		basePath := path[:len(path)-3]
-		dirPath := filepath.Dir(basePath) + string(filepath.Separator)
-		baseFileName := filepath.Base(basePath)
-
-		// Read the directory to find all split files
+		dirPath := filepath.Dir(path)
+		prefix := strings.TrimSuffix(filepath.Base(path), "00")
 		entries, err := os.ReadDir(dirPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read directory %s: %w", dirPath, err)
 		}
 
-		// Collect all matching files
-		var splitFilePaths []string
+		parts := make(map[int]string)
 		for _, entry := range entries {
-			if !entry.IsDir() {
-				name := entry.Name()
-				if strings.HasPrefix(name, baseFileName) {
-					if _, err := fmt.Sscanf(name[len(baseFileName):], ".%02d", new(int)); err == nil {
-						splitFilePaths = append(splitFilePaths, dirPath+name)
-					}
-				}
+			suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+			if !ok || entry.IsDir() {
+				continue
+			}
+			index, err := strconv.Atoi(suffix)
+			if err == nil && index >= 0 && suffix == fmt.Sprintf("%02d", index) {
+				parts[index] = filepath.Join(dirPath, entry.Name())
 			}
 		}
 
-		// Sort files to ensure correct order
-		sort.Strings(splitFilePaths)
-		if len(splitFilePaths) > 0 {
-			return NewSplitDumpBackend(splitFilePaths, readOnly)
+		if len(parts) > 0 {
+			paths := make([]string, len(parts))
+			for index := range paths {
+				filename, ok := parts[index]
+				if !ok {
+					return nil, fmt.Errorf("missing dump part %s%02d", prefix, index)
+				}
+				paths[index] = filename
+			}
+			return NewSplitDumpBackend(paths, readOnly)
 		}
 	}
 
@@ -171,7 +172,28 @@ func (sb *SplitBackend) Sys() (*os.File, error) {
 }
 
 func (sb *SplitBackend) Writable() (backend.WritableFile, error) {
+	if sb.readOnly {
+		return nil, backend.ErrIncorrectOpenMode
+	}
 	return sb, nil
+}
+
+// IsDumpFile checks whether a file is the open dump or one of its split parts.
+func IsDumpFile(dump backend.Storage, file fs.FileInfo) (bool, error) {
+	if split, ok := dump.(*SplitBackend); ok {
+		for _, part := range split.files {
+			info, err := part.file.Stat()
+			if err != nil {
+				return false, err
+			}
+			if os.SameFile(info, file) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	info, err := dump.Stat()
+	return err == nil && os.SameFile(info, file), err
 }
 
 func (sb *SplitBackend) ReadAt(p []byte, offset int64) (int, error) {

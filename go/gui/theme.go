@@ -10,6 +10,8 @@ import (
 var (
 	switchNeonBlue     = color.NRGBA{R: 0x00, G: 0xc3, B: 0xe3, A: 0xff}
 	switchNeonRed      = color.NRGBA{R: 0xff, G: 0x45, B: 0x54, A: 0xff}
+	switchBlueLight    = color.NRGBA{R: 0x00, G: 0x6c, B: 0x80, A: 0xff}
+	switchRedLight     = color.NRGBA{R: 0xb9, G: 0x26, B: 0x38, A: 0xff}
 	switchHoverLight   = color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0x40}
 	switchPressedLight = color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0x80}
 	switchHoverDark    = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x40}
@@ -20,15 +22,16 @@ type nxkitTheme struct {
 	fyne.Theme
 }
 
-type nxkitListColorName int
-
 const (
-	nxkitListColorBackground nxkitListColorName = iota
-	nxkitListColorBorder
-	nxkitListColorRowEven
-	nxkitListColorRowOdd
-	nxkitListColorDrag
-	nxkitListColorDropTarget
+	panelSurfaceColor    fyne.ThemeColorName = "nxkitPanelSurface"
+	panelSelectionColor  fyne.ThemeColorName = "nxkitPanelSelection"
+	sectionHeadingColor  fyne.ThemeColorName = "nxkitSectionHeading"
+	fileListSurfaceColor fyne.ThemeColorName = "nxkitFileListSurface"
+	fileListBorderColor  fyne.ThemeColorName = "nxkitFileListBorder"
+	fileListStripeColor  fyne.ThemeColorName = "nxkitFileListStripe"
+	fileListHoverColor   fyne.ThemeColorName = "nxkitFileListHover"
+	fileListDragColor    fyne.ThemeColorName = "nxkitFileListDrag"
+	fileListDropColor    fyne.ThemeColorName = "nxkitFileListDrop"
 )
 
 func newNXKitTheme() fyne.Theme {
@@ -37,7 +40,17 @@ func newNXKitTheme() fyne.Theme {
 
 func (t nxkitTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	switch name {
-	case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink, theme.ColorNameSelection:
+	case theme.ColorNameBackground:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xfc, G: 0xfd, B: 0xfe, A: 0xff}
+		}
+		return color.NRGBA{R: 0x17, G: 0x1b, B: 0x1f, A: 0xff}
+	case theme.ColorNamePrimary, theme.ColorNameFocus, theme.ColorNameHyperlink:
+		if variant == theme.VariantLight {
+			return switchBlueLight
+		}
+		return switchNeonBlue
+	case theme.ColorNameSelection:
 		return switchNeonBlue
 	case theme.ColorNameHover:
 		if variant == theme.VariantLight {
@@ -49,12 +62,76 @@ func (t nxkitTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) c
 			return switchPressedLight
 		}
 		return switchPressedDark
-	case theme.ColorNameForegroundOnPrimary:
+	case theme.ColorNameForegroundOnPrimary, theme.ColorNameForegroundOnError:
+		if variant == theme.VariantLight {
+			return color.White
+		}
 		return color.Black
 	case theme.ColorNameError:
+		if variant == theme.VariantLight {
+			return switchRedLight
+		}
 		return switchNeonRed
-	case theme.ColorNameForegroundOnError:
-		return color.Black
+	case theme.ColorNameSeparator, theme.ColorNameInputBorder:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0x77, G: 0x87, B: 0x95, A: 0xff}
+		}
+		return color.NRGBA{R: 0x66, G: 0x79, B: 0x84, A: 0xff}
+	case theme.ColorNameButton:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xe4, G: 0xeb, B: 0xf0, A: 0xff}
+		}
+		return color.NRGBA{R: 0x34, G: 0x3e, B: 0x46, A: 0xff}
+	case theme.ColorNameDisabled:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0x77, G: 0x7d, B: 0x83, A: 0xff}
+		}
+		return color.NRGBA{R: 0x81, G: 0x8b, B: 0x94, A: 0xff}
+	case panelSurfaceColor, theme.ColorNameHeaderBackground, theme.ColorNameMenuBackground, theme.ColorNameOverlayBackground:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xf2, G: 0xf6, B: 0xf8, A: 0xff}
+		}
+		return color.NRGBA{R: 0x22, G: 0x27, B: 0x2b, A: 0xff}
+	case panelSelectionColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xd9, G: 0xed, B: 0xf1, A: 0xff}
+		}
+		return color.NRGBA{R: 0x12, G: 0x37, B: 0x3e, A: 0xff}
+	case sectionHeadingColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0x5e, G: 0x6e, B: 0x79, A: 0xff}
+		}
+		return color.NRGBA{R: 0x9e, G: 0xae, B: 0xb9, A: 0xff}
+	case fileListSurfaceColor:
+		if variant == theme.VariantLight {
+			return color.White
+		}
+		return color.NRGBA{R: 0x1a, G: 0x20, B: 0x25, A: 0xff}
+	case fileListBorderColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xcb, G: 0xd5, B: 0xe1, A: 0xff}
+		}
+		return color.NRGBA{R: 0x46, G: 0x52, B: 0x5d, A: 0xff}
+	case fileListStripeColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xf1, G: 0xf5, B: 0xf9, A: 0xff}
+		}
+		return color.NRGBA{R: 0x24, G: 0x2b, B: 0x32, A: 0xff}
+	case fileListHoverColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xe9, G: 0xf1, B: 0xf5, A: 0xff}
+		}
+		return color.NRGBA{R: 0x2e, G: 0x3b, B: 0x45, A: 0xff}
+	case fileListDragColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xdb, G: 0xea, B: 0xfe, A: 0xff}
+		}
+		return color.NRGBA{R: 0x24, G: 0x2d, B: 0x36, A: 0xff}
+	case fileListDropColor:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0xcc, G: 0xfb, B: 0xf1, A: 0xff}
+		}
+		return color.NRGBA{R: 0x1f, G: 0x36, B: 0x2d, A: 0xff}
 	default:
 		return t.Theme.Color(name, variant)
 	}
@@ -75,46 +152,6 @@ func nxkitThemeColor(name fyne.ThemeColorName) color.Color {
 	return newNXKitTheme().Color(name, variant)
 }
 
-func nxkitListColor(name nxkitListColorName) color.Color {
-	return nxkitListColorForVariant(name, nxkitCurrentThemeVariant())
-}
-
-func nxkitListColorForVariant(name nxkitListColorName, variant fyne.ThemeVariant) color.Color {
-	if variant == theme.VariantLight {
-		switch name {
-		case nxkitListColorBackground:
-			return color.NRGBA{R: 0xf8, G: 0xfa, B: 0xfc, A: 0xff}
-		case nxkitListColorBorder:
-			return color.NRGBA{R: 0xcb, G: 0xd5, B: 0xe1, A: 0xff}
-		case nxkitListColorRowEven:
-			return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-		case nxkitListColorRowOdd:
-			return color.NRGBA{R: 0xf1, G: 0xf5, B: 0xf9, A: 0xff}
-		case nxkitListColorDrag:
-			return color.NRGBA{R: 0xdb, G: 0xea, B: 0xfe, A: 0xff}
-		case nxkitListColorDropTarget:
-			return color.NRGBA{R: 0xcc, G: 0xfb, B: 0xf1, A: 0xff}
-		}
-	}
-
-	switch name {
-	case nxkitListColorBackground:
-		return color.NRGBA{R: 0x0a, G: 0x0b, B: 0x0e, A: 0xff}
-	case nxkitListColorBorder:
-		return color.NRGBA{R: 0x3e, G: 0x42, B: 0x4a, A: 0xff}
-	case nxkitListColorRowEven:
-		return color.NRGBA{R: 0x10, G: 0x11, B: 0x15, A: 0xff}
-	case nxkitListColorRowOdd:
-		return color.NRGBA{R: 0x18, G: 0x19, B: 0x1e, A: 0xff}
-	case nxkitListColorDrag:
-		return color.NRGBA{R: 0x24, G: 0x2d, B: 0x3a, A: 0xff}
-	case nxkitListColorDropTarget:
-		return color.NRGBA{R: 0x1f, G: 0x36, B: 0x2d, A: 0xff}
-	default:
-		return color.NRGBA{R: 0x0a, G: 0x0b, B: 0x0e, A: 0xff}
-	}
-}
-
 func (t nxkitTheme) Size(name fyne.ThemeSizeName) float32 {
 	switch name {
 	case theme.SizeNameInnerPadding:
@@ -129,6 +166,8 @@ func (t nxkitTheme) Size(name fyne.ThemeSizeName) float32 {
 		return 17
 	case theme.SizeNameCaptionText:
 		return 10
+	case theme.SizeNameInputRadius, theme.SizeNameSelectionRadius:
+		return 6
 	case theme.SizeNameLineSpacing:
 		return 3
 	default:

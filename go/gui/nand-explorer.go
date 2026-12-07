@@ -6,10 +6,10 @@ import (
 	"image/color"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -22,6 +22,7 @@ import (
 	"github.com/acheronfail/nxkit/lib/fat"
 	"github.com/acheronfail/nxkit/lib/fat/backend"
 	"github.com/acheronfail/nxkit/lib/fat/fat_auto"
+	"github.com/acheronfail/nxkit/lib/keys"
 	"github.com/acheronfail/nxkit/lib/nand"
 	"github.com/acheronfail/nxkit/lib/xtsn"
 	"github.com/diskfs/go-diskfs/partition/gpt"
@@ -49,8 +50,6 @@ var nxPartitions = map[string]nxPartitionInfo{
 	"2b777f63-e842-47af-94c4-25a7f18b2280": {format: "fat32", bisKeyID: 3, hasBISKeyID: true, magicOffset: 0x47, magicBytes: []byte("NO NAME")},
 }
 
-const nandDirectoryOpenTapThreshold = 350 * time.Millisecond
-
 type nandExplorerState struct {
 	path       string
 	readOnly   bool
@@ -70,11 +69,6 @@ type nandNode struct {
 	isParent bool
 }
 
-type visibleNandNode struct {
-	node  nandNode
-	index int
-}
-
 type nandFileListRow struct {
 	widget.BaseWidget
 
@@ -84,738 +78,692 @@ type nandFileListRow struct {
 	readOnly    bool
 	dragging    bool
 	dropTarget  bool
+	hovered     bool
 	lastDragPos fyne.Position
-	lastTapAt   time.Time
 	hasDragged  bool
-	onSelect    func(string)
+	open        *widget.Button
+	onSelect    func()
 	onOpenDir   func(string)
 	onDragMove  func(string, fyne.Position)
 	onDragEnd   func(string, fyne.Position)
 }
 
 type nandFileListRowRenderer struct {
+	fyne.WidgetRenderer
 	row        *nandFileListRow
 	background *canvas.Rectangle
-	typeIcon   *widget.Icon
-	nameText   *canvas.Text
-	sizeText   *canvas.Text
-	objects    []fyne.CanvasObject
 }
 
 type nandCopyProgressFunc func(string, int64)
 
-func NandExplorerTab() fyne.CanvasObject {
-	model := &nandExplorerState{
-		readOnly:   true,
-		nodeCache:  map[string][]nandNode{},
-		nodeLookup: map[string]nandNode{"/": {name: "/", path: "/", isDir: true}},
-	}
-	status := widget.NewLabel("Choose your rawnand.bin or rawnand.bin.00 file to begin.")
-	status.Wrapping = fyne.TextWrapWord
-	var updateOpenNandImportance func()
-	readOnly := widget.NewCheck("Read-Only Mode", func(checked bool) {
-		model.readOnly = checked
-		if updateOpenNandImportance != nil {
-			updateOpenNandImportance()
-		}
-	})
-	readOnly.SetChecked(true)
+type nandExplorerDependencies struct {
+	chooseFile func(string, []nativeFileFilter, func(string))
+	saveFile   func(string, string, []nativeFileFilter, func(string))
+	updateUI   func(func())
+}
 
+func NandExplorerTab() fyne.CanvasObject {
+	return newNandExplorerTab(nandExplorerDependencies{
+		chooseFile: chooseNativeFile,
+		saveFile:   saveNativeFile,
+		updateUI:   fyne.Do,
+	})
+}
+
+func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
+	var model nandExplorerState
+	var operationRunning bool
+	var refreshPageControls func()
 	content := container.NewStack()
-	setContent := func(object fyne.CanvasObject) {
-		content.Objects = []fyne.CanvasObject{object}
+	status := toolText("")
+	status.Hide()
+	setStatus := func(text string) {
+		status.SetText(text)
+		setToolVisible(status, text != "")
 		content.Refresh()
 	}
-	selectedPath := widget.NewLabel("No entry selected")
-	selectedPath.Wrapping = fyne.TextWrapBreak
-	selectedPath.TextStyle = fyne.TextStyle{Monospace: true}
-	selectedPath.Selectable = true
-
-	var rebuildPartitions func()
-	var rebuildMounted func()
-	var chooseNand *widget.Button
-	var closeButton *widget.Button
-	var choosePartitionButton *widget.Button
-	var repairPartitionTableButton *widget.Button
-	var showInitialScreen func()
-	copyInProgress := false
-	repairInProgress := false
-	updateOpenNandImportance = func() {
-		if chooseNand == nil {
-			return
-		}
-		if readOnly.Checked {
-			chooseNand.Importance = widget.HighImportance
-		} else {
-			chooseNand.Importance = widget.DangerImportance
-		}
-		chooseNand.Refresh()
-	}
-	updateAdvancedControls := func() {
-		if repairPartitionTableButton == nil {
-			return
-		}
-		if state.ShowAdvanced && model.raw != nil {
-			repairPartitionTableButton.Show()
-		} else {
-			repairPartitionTableButton.Hide()
-		}
-		if model.raw == nil || model.readOnly || copyInProgress || repairInProgress {
-			repairPartitionTableButton.Disable()
-		} else {
-			repairPartitionTableButton.Enable()
-		}
-	}
-	state.OnAdvancedSettingsChanged(func(bool) {
-		updateAdvancedControls()
-	})
-	nandHeader := func() *fyne.Container {
-		return container.NewVBox(status, container.NewHBox(closeButton, repairPartitionTableButton, layout.NewSpacer(), readOnly))
-	}
-	updateCopyControls := func() {
-		if closeButton != nil {
-			if copyInProgress || repairInProgress {
-				closeButton.Disable()
-			} else if model.raw != nil {
-				closeButton.Enable()
-			}
-		}
-		if choosePartitionButton != nil {
-			if copyInProgress || repairInProgress {
-				choosePartitionButton.Disable()
-			} else {
-				choosePartitionButton.Enable()
-			}
-		}
-		updateAdvancedControls()
-	}
-	closeNand := func() {
-		if model.raw != nil {
-			_ = model.raw.Close()
-		}
-		model.raw = nil
-		model.table = nil
-		model.fs = nil
-		model.part = nil
-		model.path = ""
-		model.nodeCache = map[string][]nandNode{}
-		model.nodeLookup = map[string]nandNode{"/": {name: "/", path: "/", isDir: true}}
-		readOnly.Enable()
-		choosePartitionButton = nil
-		showInitialScreen()
-		updateCopyControls()
+	setPage := func(page fyne.CanvasObject) {
+		content.Objects = []fyne.CanvasObject{page}
+		content.Refresh()
 	}
 
-	openDump := func(path string) error {
-		if model.raw != nil {
-			_ = model.raw.Close()
+	updateControls := func() {
+		if refreshPageControls != nil {
+			refreshPageControls()
 		}
-		raw, err := nand.NewDumpBackend(path, model.readOnly)
-		if err != nil {
-			return err
-		}
-		table, err := gpt.Read(raw, 512, 512)
-		if err != nil {
-			_ = raw.Close()
-			return err
-		}
-		model.raw = raw
-		model.table = table
-		model.path = path
-		model.fs = nil
-		model.part = nil
-		model.nodeCache = map[string][]nandNode{}
-		model.nodeLookup = map[string]nandNode{"/": {name: "/", path: "/", isDir: true}}
-		return nil
 	}
-
-	verifyPartitionTable := func() {
-		if model.raw == nil || model.table == nil {
-			showError(fmt.Errorf("no NAND is open"))
+	runOperation := func(pending, failed string, work func() error, done func(error)) {
+		if operationRunning {
 			return
 		}
-		stat, err := model.raw.Stat()
-		if err != nil {
-			showError(err)
-			return
-		}
-		if err := model.table.Verify(model.raw, uint64(stat.Size())); err != nil {
-			showError(err)
-			return
-		}
-		dialog.ShowInformation("Partition table", "Partition table is valid.", mainWindow)
+		operationRunning = true
+		updateControls()
+		setStatus(pending)
+		go func() {
+			err := work()
+			deps.updateUI(func() {
+				operationRunning = false
+				updateControls()
+				if err != nil {
+					setStatus(failed + " " + err.Error())
+				} else {
+					setStatus("")
+				}
+				if done != nil {
+					done(err)
+				}
+			})
+		}()
 	}
 
-	repairPartitionTable := func() error {
-		if model.raw == nil {
-			return fmt.Errorf("no NAND is open")
+	var showStart, showPartitions, showFiles func()
+	closeDump := func() {
+		if operationRunning || model.raw == nil {
+			return
 		}
-		if model.readOnly {
-			return fmt.Errorf("reopen the NAND with read-only mode disabled before repairing the partition table")
-		}
-		stat, err := model.raw.Stat()
+		err := model.raw.Close()
+		model = nandExplorerState{}
+		showStart()
 		if err != nil {
-			return err
+			setStatus("Couldn’t close the dump. " + err.Error())
 		}
-		if stat.Size() < nand.MinimumSwitchGPTSize() {
-			return fmt.Errorf("NAND is too small for a Switch GPT backup: %s is smaller than %s", formatBytes(stat.Size()), formatBytes(nand.MinimumSwitchGPTSize()))
-		}
-		writable, err := model.raw.Writable()
-		if err != nil {
-			return err
-		}
-		table := nand.BuildSwitchGPTTable(model.table)
-		if err := table.Write(writable, stat.Size()); err != nil {
-			return err
-		}
-		if file, err := model.raw.Sys(); err == nil && file != nil {
-			_ = file.Sync()
-		}
-		table, err = gpt.Read(model.raw, int(nand.SectorSize), int(nand.SectorSize))
-		if err != nil {
-			return fmt.Errorf("partition table was written but could not be read back: %w", err)
-		}
-		if err := table.Verify(model.raw, uint64(stat.Size())); err != nil {
-			return fmt.Errorf("partition table was written but verification failed: %w", err)
-		}
-		model.table = table
-		model.fs = nil
-		model.part = nil
-		model.nodeCache = map[string][]nandNode{}
-		model.nodeLookup = map[string]nandNode{"/": {name: "/", path: "/", isDir: true}}
-		return nil
 	}
 
-	mountPartition := func(part *gpt.Partition) error {
-		info := nxPartitionInfoFor(part)
-		if !isMountablePartition(info) {
-			return fmt.Errorf("unsupported partition format for %s", part.Name)
+	openDump := func(filename string, readOnly bool) {
+		if model.raw != nil || operationRunning {
+			return
 		}
-		partBackend := nand.NewNxPartBackend(model.raw, part.Start*512, (part.End+1)*512, 16, 512)
-		cleartext := partitionHasMagic(model.raw, part, info)
-		if !cleartext && info.hasBISKeyID {
-			if state.Keys == nil {
-				return fmt.Errorf("prod.keys are required to decrypt %s", part.Name)
-			}
-			if info.bisKeyID >= len(state.Keys.BisKey) || len(state.Keys.BisKey[info.bisKeyID]) != 32 {
-				return fmt.Errorf("bis_key_%02d must be present and 32 bytes", info.bisKeyID)
-			}
-			bisKey := state.Keys.BisKey[info.bisKeyID]
-			crypto, err := xtsn.NewXtsnCipher(bisKey[:16], bisKey[16:], 16384)
+		var raw backend.Storage
+		var table *gpt.Table
+		runOperation("Opening "+filepath.Base(filename)+"…", "Couldn’t open the dump.", func() error {
+			var err error
+			raw, err = nand.NewDumpBackend(filename, readOnly)
 			if err != nil {
 				return err
 			}
-			partBackend.SetCrypto(crypto)
-			if !partitionBackendHasMagic(partBackend, part, info) {
-				return fmt.Errorf("failed to decrypt %s; check that the selected prod.keys are correct", part.Name)
+			table, err = gpt.Read(raw, int(nand.SectorSize), int(nand.SectorSize))
+			if err != nil {
+				_ = raw.Close()
+				return fmt.Errorf("couldn’t read the partition table: %w", err)
 			}
-		}
-		fs, err := fat_auto.Open(partBackend, int64(part.Start)*512)
-		if err != nil {
-			return err
-		}
-		model.fs = fs
-		model.part = part
-		model.nodeCache = map[string][]nandNode{}
-		model.nodeLookup = map[string]nandNode{"/": {name: "/", path: "/", isDir: true}}
-		return nil
+			return nil
+		}, func(err error) {
+			if err != nil {
+				return
+			}
+			model = nandExplorerState{path: filename, readOnly: readOnly, raw: raw, table: table}
+			showPartitions()
+		})
 	}
 
-	rebuildPartitions = func() {
-		if model.table == nil {
-			showInitialScreen()
-			return
+	pickDump := func(readOnly bool) {
+		deps.chooseFile("Choose a NAND dump", nil, func(filename string) {
+			if readOnly {
+				openDump(filename, true)
+				return
+			}
+			confirm := dialog.NewConfirm(
+				"Open for editing?",
+				filepath.Base(filename)+" can be changed by file operations. Use a backup copy if you need to keep the original.",
+				func(ok bool) {
+					if ok {
+						openDump(filename, false)
+					}
+				}, mainWindow,
+			)
+			confirm.SetDismissText("Cancel")
+			confirm.SetConfirmText("Open for editing")
+			confirm.SetConfirmImportance(widget.DangerImportance)
+			confirm.Show()
+		})
+	}
+
+	openReadOnly := widget.NewButtonWithIcon("Open read-only…", theme.FileIcon(), func() { pickDump(true) })
+	openReadOnly.Importance = widget.HighImportance
+	openForEditing := widget.NewButton("Open for editing…", func() { pickDump(false) })
+	closeButton := widget.NewButton("Close dump", closeDump)
+
+	dumpHeader := func() fyne.CanvasObject {
+		name := newPathLabel(filepath.Base(model.path))
+		name.TextStyle.Bold = true
+		mode := "Read-only"
+		icon := theme.VisibilityIcon()
+		if !model.readOnly {
+			mode = "Editing enabled"
+			icon = theme.DocumentCreateIcon()
 		}
-		choosePartitionButton = nil
-		partitions := container.NewVBox()
-		partitionsList := container.NewBorder(
-			widget.NewLabelWithStyle("Choose a partition to explore", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
-			nil,
-			nil,
-			nil,
-			container.NewBorder(
-				container.NewHBox(widget.NewButton("Verify partition table", verifyPartitionTable), layout.NewSpacer()),
-				nil,
-				nil,
-				nil,
-				newNandListPanel(container.NewVScroll(partitions)),
-			),
-		)
-		rowIndex := 0
+		fullPath := newPathLabel(model.path)
+		return newSectionPanel(container.NewVBox(
+			container.NewBorder(nil, nil, nil, container.NewHBox(widget.NewIcon(icon), widget.NewLabel(mode), closeButton), name),
+			fullPath, status,
+		))
+	}
+
+	showStart = func() {
+		setStatus("")
+		refreshPageControls = func() {
+			setToolEnabled(openReadOnly, !operationRunning)
+			setToolEnabled(openForEditing, !operationRunning)
+		}
+		startPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+			toolHeading("Drop a dump here to open it read-only"),
+			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), openReadOnly, openForEditing),
+		))
+		setPage(container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
+			widget.NewRichText(newPageTitleSegment("Open a NAND dump")),
+			toolText("For split dumps, keep the parts together and choose the .00 file."),
+			startPanel, status,
+		))
+		updateControls()
+		registerWindowDropHandler(windowDropHandlerNAND, func(position fyne.Position, uris []fyne.URI) {
+			if operationRunning || model.raw != nil || !positionInObject(position, content) {
+				return
+			}
+			if len(uris) != 1 || uris[0] == nil || uris[0].Scheme() != "file" {
+				setStatus("Drop one local NAND dump or the first .00 part.")
+				return
+			}
+			openDump(uris[0].Path(), true)
+		})
+	}
+
+	showPartitions = func() {
+		model.part = nil
+		model.fs = nil
+		model.invalidateAll()
+		registerWindowDropHandler(windowDropHandlerNAND, nil)
+		var browseButtons []*widget.Button
+		partitions := container.New(layout.NewCustomPaddedVBoxLayout(controlGap))
+		other := container.NewVBox()
 		for _, part := range model.table.Partitions {
 			if part == nil {
 				continue
 			}
 			info := nxPartitionInfoFor(part)
-			mountable := isMountablePartition(info)
-			size := formatBytes(int64(part.Size))
-			title := fmt.Sprintf("%s (%s, %s)", part.Name, strings.ToUpper(info.format), size)
-			row := newActionListRow(title, rowIndex, theme.FileApplicationIcon(), "Mount", !mountable, widget.MediumImportance, func(p *gpt.Partition) func() {
-				return func() {
-					runAsync(nil, func() error {
-						return mountPartition(p)
-					}, func() {
-						status.SetText(fmt.Sprintf("Mounted %s from %s", p.Name, model.path))
-						rebuildMounted()
-					})
-				}
-			}(part))
-			partitions.Add(row)
-			rowIndex++
+			if !isMountablePartition(info) {
+				other.Add(widget.NewLabel(part.Name + "  ·  " + formatBytes(int64(part.Size))))
+				continue
+			}
+			browse := widget.NewButton("Browse", func() {
+				keyset := state.Keys
+				var fs fat.FileSystem
+				runOperation("Opening "+part.Name+"…", "Couldn’t browse "+part.Name+".", func() error {
+					var err error
+					fs, err = openNandPartition(model.raw, part, keyset)
+					return err
+				}, func(err error) {
+					if err == nil {
+						model.fs = fs
+						model.part = part
+						showFiles()
+					}
+				})
+			})
+			name := widget.NewLabelWithStyle(part.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+			name.Truncation = fyne.TextTruncateEllipsis
+			description := widget.NewLabel(strings.ToUpper(info.format) + "  ·  " + formatBytes(int64(part.Size)))
+			row := container.NewBorder(nil, nil, nil, container.NewCenter(browse), container.NewVBox(name, description))
+			partitions.Add(newSectionPanel(row))
+			browseButtons = append(browseButtons, browse)
 		}
-		setContent(container.NewBorder(nandHeader(), nil, nil, nil, partitionsList))
+		if len(browseButtons) == 0 {
+			partitions.Add(toolText("This dump has no browsable partitions."))
+		}
+		if len(other.Objects) > 0 {
+			partitions.Add(widget.NewAccordion(widget.NewAccordionItem("Other partitions", other)))
+		}
+
+		verify := widget.NewButton("Verify partition table", func() {
+			runOperation("Verifying the partition table…", "Partition table verification failed.", func() error {
+				diskStat, err := model.raw.Stat()
+				if err != nil {
+					return err
+				}
+				return model.table.Verify(model.raw, uint64(diskStat.Size()))
+			}, func(err error) {
+				if err == nil {
+					setStatus("Partition table is valid.")
+				}
+			})
+		})
+		repair := widget.NewButton("Repair partition table…", func() {
+			dialog.ShowConfirm(
+				"Repair partition table",
+				"This rewrites the primary and backup partition tables. Continue only if you have a NAND backup.",
+				func(ok bool) {
+					if !ok {
+						return
+					}
+					var table *gpt.Table
+					runOperation("Repairing the partition table…", "Partition table repair failed.", func() error {
+						var err error
+						table, err = model.repairPartitionTable()
+						return err
+					}, func(err error) {
+						if err == nil {
+							model.table = table
+							showPartitions()
+							setStatus("Partition table repaired.")
+						}
+					})
+				}, mainWindow,
+			)
+		})
+		repair.Importance = widget.DangerImportance
+		repair.Hide()
+		refreshPageControls = func() {
+			for _, browse := range browseButtons {
+				setToolEnabled(browse, !operationRunning)
+			}
+			setToolEnabled(closeButton, !operationRunning)
+			setToolEnabled(verify, !operationRunning)
+			setToolVisible(repair, state.ShowAdvanced && !model.readOnly)
+			setToolEnabled(repair, !operationRunning)
+		}
+		setPage(container.NewBorder(
+			container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dumpHeader(), container.NewBorder(nil, nil, nil,
+				container.NewHBox(verify, repair), newSectionHeading("Partitions"))),
+			nil, nil, nil, container.NewVScroll(
+				container.New(layout.NewCustomPaddedLayout(1, 1, 2, 7), partitions)),
+		))
+		updateControls()
 	}
 
-	rebuildMounted = func() {
+	showFiles = func() {
 		currentDir := "/"
-		currentDirLabel := widget.NewLabelWithStyle("/", fyne.TextAlignCenter, fyne.TextStyle{Bold: true, Monospace: true})
-		currentDirLabel.Wrapping = fyne.TextWrapBreak
+		currentDirLabel := newPathLabel("/")
 		listRows := container.New(layout.NewCustomPaddedVBoxLayout(0))
-		fileList := container.NewVScroll(listRows)
-		var renderedRows []*nandFileListRow
-		var refreshFileList func()
+		fileList, listFrame := newFileList(listRows)
+		var rows []*nandFileListRow
+		var selected nandNode
+		var refreshRows func() error
+		var actions *fyne.Container
 		var dragPopup *widget.PopUp
 		var dragPopupIcon *widget.Icon
 		var dragPopupLabel *widget.Label
-		var dragTargetPath string
+		selection := widget.NewLabel("Select a file to save a copy.")
+		selection.Truncation = fyne.TextTruncateEllipsis
+		selection.Selectable = true
 
-		selectedDirPath := func() string {
-			if currentDir == "" || currentDir == "." {
-				return "/"
+		selectNode := func(node nandNode) {
+			selected = node
+			selection.TextStyle.Monospace = node.path != ""
+			switch {
+			case node.path == "":
+				selection.SetText("Select a file to save a copy.")
+			case node.isDir:
+				selection.SetText(node.name + "  ·  Folder")
+			default:
+				selection.SetText(node.name + "  ·  " + formatBytes(node.size))
 			}
-			return currentDir
-		}
-
-		rowForPath := func(path string) (*nandFileListRow, bool) {
-			for _, row := range renderedRows {
-				if row.node.path == path {
-					return row, true
+			for _, row := range rows {
+				isSelected := row.node.path == node.path
+				if row.selected != isSelected {
+					row.selected = isSelected
+					row.Refresh()
 				}
 			}
-			return nil, false
+			updateControls()
 		}
-
-		selectPath := func(path string) {
-			previousPath := selectedPath.Text
-			if previousPath == path {
+		navigate := func(next string) {
+			if operationRunning || next == currentDir {
 				return
 			}
-			selectedPath.SetText(path)
-			if previousRow, ok := rowForPath(previousPath); ok && previousRow.selected {
-				previousRow.selected = false
-				previousRow.Refresh()
-			}
-			if nextRow, ok := rowForPath(path); ok && !nextRow.selected {
-				nextRow.selected = true
-				nextRow.Refresh()
-			}
-		}
-
-		navigateToDir := func(path string) {
-			if path == "" || path == "." {
-				path = "/"
-			}
-			currentDir = path
-			currentDirLabel.SetText(currentDir)
-			selectedPath.SetText("No entry selected")
-			refreshFileList()
-		}
-
-		rowAtAbsolute := func(position fyne.Position, sourcePath string) (nandNode, bool) {
-			driver := fyne.CurrentApp().Driver()
-			for _, row := range renderedRows {
-				if row.node.path == sourcePath || !row.node.isDir {
-					continue
-				}
-				if sourcePath != "" && isSameOrDescendantNandPath(row.node.path, sourcePath) {
-					continue
-				}
-				rowPos := driver.AbsolutePositionForObject(row)
-				rowSize := row.Size()
-				if position.X >= rowPos.X &&
-					position.X <= rowPos.X+rowSize.Width &&
-					position.Y >= rowPos.Y &&
-					position.Y <= rowPos.Y+rowSize.Height {
-					return row.node, true
-				}
-			}
-			return nandNode{}, false
-		}
-
-		moveEntryToDropTarget := func(sourcePath string, position fyne.Position) {
-			if model.readOnly || sourcePath == "/" {
+			// Read the destination before changing the folder shown in the UI.
+			if _, err := model.children(next); err != nil {
+				setStatus("Couldn’t open the folder. " + err.Error())
 				return
 			}
-			targetPath := currentDir
-			if target, ok := rowAtAbsolute(position, sourcePath); ok {
-				targetPath = target.path
-			}
-			runAsync(nil, func() error {
-				return model.moveEntry(sourcePath, targetPath)
-			}, func() {
-				model.invalidateAll()
-				selectedPath.SetText(nandChildPath(targetPath, filepath.Base(sourcePath)))
-				refreshFileList()
-			})
+			currentDir = next
+			currentDirLabel.SetText(next)
+			selectNode(nandNode{})
+			_ = refreshRows()
+			fileList.ScrollToTop()
+			setStatus("")
 		}
 
-		setRowDragState := func(path string, dragging bool) {
-			for _, row := range renderedRows {
-				if row.node.path != path || row.dragging == dragging {
-					continue
+		rowAt := func(position fyne.Position, source string) *nandFileListRow {
+			if !positionInObject(position, fileList) {
+				return nil
+			}
+			for _, row := range rows {
+				if row.node.isDir && (source == "" || !isSameOrDescendantNandPath(row.node.path, source)) && positionInObject(position, row) {
+					return row
 				}
-				row.dragging = dragging
-				row.Refresh()
+			}
+			return nil
+		}
+		dragState := func(source string, target *nandFileListRow) {
+			for _, row := range rows {
+				dragging, dropTarget := row.node.path == source, row == target
+				if row.dragging != dragging || row.dropTarget != dropTarget {
+					row.dragging, row.dropTarget = dragging, dropTarget
+					row.Refresh()
+				}
+			}
+		}
+		dragMove := func(source string, position fyne.Position) {
+			if operationRunning {
 				return
 			}
-		}
-
-		setDropTarget := func(path string) {
-			if path == dragTargetPath {
-				return
-			}
-			for _, row := range renderedRows {
-				shouldTarget := row.node.path == path && path != ""
-				if row.dropTarget == shouldTarget {
-					continue
+			dragState(source, rowAt(position, source))
+			if dragPopup == nil {
+				c := fyne.CurrentApp().Driver().CanvasForObject(fileList)
+				if c == nil {
+					return
 				}
-				row.dropTarget = shouldTarget
-				row.Refresh()
+				dragPopupIcon = widget.NewIcon(theme.FileIcon())
+				dragPopupLabel = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
+				dragPopup = widget.NewPopUp(newNandDragPreview(dragPopupIcon, dragPopupLabel), c)
 			}
-			dragTargetPath = path
+			icon := theme.FileIcon()
+			if model.nodeLookup[source].isDir {
+				icon = theme.FolderIcon()
+			}
+			dragPopupIcon.SetResource(icon)
+			dragPopupLabel.SetText(truncateNandDragPreviewName(path.Base(source)))
+			dragPopup.ShowAtPosition(position.Add(fyne.NewPos(14, 14)))
 		}
-
-		hideDragPopup := func() {
+		redrawAfterChange := func() {
+			model.invalidateAll()
+			if err := refreshRows(); err != nil {
+				setStatus("Couldn’t refresh the folder. " + err.Error())
+			}
+		}
+		dragEnd := func(source string, position fyne.Position) {
 			if dragPopup != nil {
 				dragPopup.Hide()
 			}
-		}
-
-		updateDragIndicator := func(sourcePath string, position fyne.Position) {
-			setRowDragState(sourcePath, true)
-			target, ok := rowAtAbsolute(position, sourcePath)
-			if ok {
-				setDropTarget(target.path)
-			} else {
-				setDropTarget("")
+			dragState("", nil)
+			if model.readOnly || operationRunning {
+				return
 			}
-
-			if dragPopupLabel == nil {
-				dragPopupLabel = widget.NewLabel("")
+			target := rowAt(position, source)
+			if target == nil {
+				return
 			}
-			if dragPopupIcon == nil {
-				dragPopupIcon = widget.NewIcon(nil)
-			}
-			if row, ok := rowForPath(sourcePath); ok && row.node.isDir {
-				dragPopupIcon.SetResource(theme.FolderIcon())
-			} else {
-				dragPopupIcon.SetResource(theme.FileIcon())
-			}
-			dragPopupLabel.SetText(truncateNandDragPreviewName(filepath.Base(sourcePath)))
-			if dragPopup == nil {
-				canvas := fyne.CurrentApp().Driver().CanvasForObject(fileList)
-				if canvas == nil {
-					return
+			runOperation("Moving "+path.Base(source)+"…", "Couldn’t move the entry.", func() error {
+				return model.moveEntry(source, target.node.path)
+			}, func(err error) {
+				if err == nil {
+					selectNode(nandNode{})
+					redrawAfterChange()
 				}
-				dragPopup = widget.NewPopUp(newNandDragPreview(dragPopupIcon, dragPopupLabel), canvas)
-			}
-			dragPopup.ShowAtPosition(position.Add(fyne.NewPos(14, 14)))
+			})
 		}
 
-		finishDrag := func(sourcePath string, position fyne.Position) {
-			hideDragPopup()
-			setDropTarget("")
-			setRowDragState(sourcePath, false)
-			moveEntryToDropTarget(sourcePath, position)
-		}
-
-		refreshFileList = func() {
+		refreshRows = func() error {
 			children, err := model.children(currentDir)
 			if err != nil {
-				status.SetText(err.Error())
-				return
+				return err
 			}
-			nodes := make([]visibleNandNode, 0, len(children)+1)
-			if currentDir != "/" {
-				parent := filepath.Dir(currentDir)
-				if parent == "." || parent == "" {
-					parent = "/"
-				}
-				nodes = append(nodes, visibleNandNode{
-					node:  nandNode{name: "..", path: parent, isDir: true, isParent: true},
-					index: len(nodes),
-				})
+			nodes := children
+			if !model.readOnly && currentDir != "/" {
+				nodes = append([]nandNode{{name: "Parent folder", path: path.Dir(currentDir), isDir: true, isParent: true}}, children...)
 			}
-			for _, child := range children {
-				nodes = append(nodes, visibleNandNode{node: child, index: len(nodes)})
-			}
-			renderedRows = make([]*nandFileListRow, 0, len(nodes))
+			rows = make([]*nandFileListRow, 0, len(nodes))
 			objects := make([]fyne.CanvasObject, 0, len(nodes))
-			for _, visible := range nodes {
-				row := newNandFileListRow(
-					visible.node,
-					visible.index,
-					visible.node.path == selectedPath.Text,
-					model.readOnly,
-					func(path string) {
-						selectPath(path)
-					},
-					func(path string) {
-						navigateToDir(path)
-					},
-					updateDragIndicator,
-					finishDrag,
-				)
-				renderedRows = append(renderedRows, row)
+			for i, node := range nodes {
+				row := newNandFileListRow(node, i, node.path == selected.path, model.readOnly,
+					func() {
+						if !operationRunning && !node.isParent {
+							selectNode(node)
+						}
+					}, navigate, dragMove, dragEnd)
+				rows = append(rows, row)
 				objects = append(objects, row)
 			}
+			if len(children) == 0 {
+				objects = append(objects, toolText("This folder is empty."))
+			}
 			listRows.Objects = objects
-			listRows.Refresh()
+			fileList.Refresh()
+			setToolVisible(selection, len(children) != 0)
+			setToolVisible(actions, !model.readOnly || len(children) != 0)
+			updateControls()
+			return nil
 		}
-		refreshFileList()
 
-		copyProgressLabel := widget.NewLabel("")
-		copyProgressLabel.Hide()
 		copyProgress := widget.NewProgressBar()
 		copyProgress.Hide()
-		copyProgressContainer := container.NewVBox(copyProgressLabel, copyProgress)
-		copyProgressContainer.Hide()
-
-		copyHostPathsIn := func(dirPath string, hostPaths []string) {
-			if copyInProgress {
+		copyIn := func(folder string, files []string) {
+			if model.readOnly || operationRunning {
 				return
-			}
-			totalBytes := int64(1)
-			copiedBytes := int64(0)
-			copyProgress.Min = 0
-			copyProgress.Max = 1
-			copyProgress.TextFormatter = func() string {
-				return fmt.Sprintf("%s / %s", formatBytes(copiedBytes), formatBytes(totalBytes))
 			}
 			copyProgress.SetValue(0)
-			copyProgressLabel.SetText("Preparing copy into " + dirPath)
-			copyProgressLabel.Show()
 			copyProgress.Show()
-			copyProgressContainer.Show()
-			copyInProgress = true
-			updateCopyControls()
-			go func() {
-				countedBytes, countErr := countHostCopyBytes(hostPaths)
-				if countErr != nil {
-					fyne.Do(func() {
-						copyInProgress = false
-						updateCopyControls()
-						copyProgressContainer.Hide()
-						copyProgress.Hide()
-						copyProgressLabel.Hide()
-						showError(countErr)
-					})
-					return
+			runOperation("Preparing to copy into "+folder+"…", "Couldn’t copy into the dump.", func() error {
+				total, err := countHostCopyBytes(files)
+				if err != nil {
+					return err
 				}
-				if countedBytes > 0 {
-					fyne.DoAndWait(func() {
-						totalBytes = countedBytes
-					})
-				}
-				fyne.DoAndWait(func() {
-					copiedBytes = 0
-					copyProgressLabel.SetText("Copying into " + dirPath)
-					copyProgress.SetValue(0)
-				})
-				progress := func(hostPath string, copied int64) {
-					fyne.Do(func() {
-						copiedBytes += copied
-						copyProgressLabel.SetText("Copying " + filepath.Base(hostPath))
-						if totalBytes <= 0 {
-							copyProgress.SetValue(1)
-						} else {
-							copyProgress.SetValue(float64(copiedBytes) / float64(totalBytes))
-						}
-					})
-				}
-				var copyErr error
-				for _, hostPath := range hostPaths {
-					if err := model.copyPathInWithProgress(dirPath, hostPath, progress); err != nil {
-						copyErr = err
-						break
+				var copied int64
+				for _, filename := range files {
+					if err := model.copyPathInWithProgress(folder, filename, func(name string, size int64) {
+						copied += size
+						done := copied
+						deps.updateUI(func() {
+							copyProgress.SetValue(float64(done) / float64(max(1, total)))
+							status.SetText("Copying " + filepath.Base(name) + " into " + folder + "…")
+						})
+					}); err != nil {
+						return err
 					}
 				}
-				fyne.Do(func() {
-					copyInProgress = false
-					updateCopyControls()
-					copyProgressContainer.Hide()
-					copyProgress.Hide()
-					copyProgressLabel.Hide()
-					if copyErr != nil {
-						showError(copyErr)
+				return nil
+			}, func(err error) {
+				copyProgress.Hide()
+				redrawAfterChange()
+				if err == nil {
+					setStatus("Copied into " + folder + ".")
+				} else {
+					content.Refresh()
+				}
+			})
+		}
+
+		export := widget.NewButton("Save copy…", func() {
+			node := selected
+			part := model.part
+			opened := model.raw
+			if operationRunning || node.path == "" || node.isDir {
+				return
+			}
+			deps.saveFile("Save a copy from the dump", node.name, nil, func(destination string) {
+				if model.raw != opened || model.part != part {
+					return
+				}
+				runOperation("Saving "+node.name+"…", "Couldn’t save a copy.", func() error {
+					return model.copyFileOut(node.path, destination)
+				}, func(err error) {
+					if err == nil {
+						setStatus("Saved " + destination)
+					}
+				})
+			})
+		})
+		export.Importance = widget.HighImportance
+		actions = container.NewHBox(export)
+		var importButton, newFolder, deleteButton *widget.Button
+		if !model.readOnly {
+			importButton = widget.NewButton("Copy file in…", func() {
+				folder, part, opened := currentDir, model.part, model.raw
+				deps.chooseFile("Choose a file to copy into the dump", nil, func(filename string) {
+					if model.part == part && model.raw == opened {
+						copyIn(folder, []string{filename})
+					}
+				})
+			})
+			newFolder = widget.NewButton("New folder…", func() {
+				folder := currentDir
+				entry := widget.NewEntry()
+				entry.SetPlaceHolder("Folder name")
+				dialog.ShowForm("New folder", "Create", "Cancel", []*widget.FormItem{widget.NewFormItem("Name", entry)}, func(ok bool) {
+					if !ok {
 						return
 					}
-					copyProgress.SetValue(1)
-					model.invalidateAll()
-					refreshFileList()
-				})
-			}()
+					name := strings.TrimSpace(entry.Text)
+					if err := validateNandChildName(name); err != nil {
+						setStatus(err.Error())
+						return
+					}
+					runOperation("Creating "+name+"…", "Couldn’t create the folder.", func() error {
+						return model.createDirectory(folder, name)
+					}, func(err error) {
+						if err == nil {
+							redrawAfterChange()
+						}
+					})
+				}, mainWindow)
+			})
+			deleteButton = widget.NewButton("Delete…", func() {
+				node := selected
+				if node.path == "" {
+					return
+				}
+				dialog.ShowConfirm("Delete entry", "Delete "+node.path+" from the dump?", func(ok bool) {
+					if ok {
+						runOperation("Deleting "+node.name+"…", "Couldn’t delete the entry.", func() error {
+							return model.delete(node.path)
+						}, func(err error) {
+							if err == nil {
+								selectNode(nandNode{})
+								redrawAfterChange()
+							}
+						})
+					}
+				}, mainWindow)
+			})
+			deleteButton.Importance = widget.DangerImportance
+			actions.Add(importButton)
+			actions.Add(newFolder)
+			actions.Add(deleteButton)
 		}
 
-		importButton := widget.NewButton("Copy file in", func() {
-			dirPath := selectedDirPath()
-			chooseNativeFile("Choose file to copy into NAND", nil, func(hostPath string) {
-				copyHostPathsIn(dirPath, []string{hostPath})
-			})
-		})
-		newFolderButton := widget.NewButton("New folder", func() {
-			nameEntry := widget.NewEntry()
-			nameEntry.SetPlaceHolder("Folder name")
-			dialog.ShowForm("New folder", "Create", "Cancel", []*widget.FormItem{
-				widget.NewFormItem("Name", nameEntry),
-			}, func(ok bool) {
-				if !ok {
-					return
-				}
-				name := strings.TrimSpace(nameEntry.Text)
-				if err := validateNandChildName(name); err != nil {
-					showError(err)
-					return
-				}
-				dirPath := selectedDirPath()
-				runAsync(nil, func() error {
-					return model.createDirectory(dirPath, name)
-				}, func() {
-					model.invalidate(dirPath)
-					refreshFileList()
-				})
-			}, mainWindow)
-		})
-		deleteButton := widget.NewButton("Delete", func() {
-			path := selectedPath.Text
-			if path == "" || path == "/" || path == "No entry selected" {
-				return
+		back := widget.NewButtonWithIcon("Partitions", theme.NavigateBackIcon(), showPartitions)
+		up := widget.NewButtonWithIcon("Up", theme.MoveUpIcon(), func() { navigate(path.Dir(currentDir)) })
+		refreshPageControls = func() {
+			setToolEnabled(closeButton, !operationRunning)
+			setToolEnabled(back, !operationRunning)
+			setToolEnabled(up, !operationRunning && currentDir != "/")
+			setToolEnabled(export, !operationRunning && selected.path != "" && !selected.isDir)
+			if importButton != nil {
+				setToolEnabled(importButton, !operationRunning)
+				setToolEnabled(newFolder, !operationRunning)
+				setToolEnabled(deleteButton, !operationRunning && selected.path != "")
 			}
-			dialog.ShowConfirm("Delete entry", "Delete "+path+" from NAND?", func(ok bool) {
-				if !ok {
-					return
+			for _, row := range rows {
+				if row.open != nil {
+					setToolEnabled(row.open, !operationRunning)
 				}
-				runAsync(nil, func() error {
-					return model.delete(path)
-				}, func() {
-					parent := filepath.Dir(path)
-					if parent == "." {
-						parent = "/"
-					}
-					model.invalidate(parent)
-					selectedPath.SetText("No entry selected")
-					refreshFileList()
-				})
-			}, mainWindow)
-		})
-		deleteButton.Importance = widget.DangerImportance
-		exportButton := widget.NewButton("Copy file out", func() {
-			path := selectedPath.Text
-			node, ok := model.nodeLookup[path]
-			if !ok || node.isDir {
-				return
 			}
-			saveNativeFile("Copy file out", node.name, nil, func(destPath string) {
-				runAsync(nil, func() error {
-					return model.copyFileOut(path, destPath)
-				}, func() {
-					sendAppNotification("File copied out", filepath.Base(destPath))
-				})
-			})
-		})
-		if model.readOnly {
-			importButton.Disable()
-			newFolderButton.Disable()
-			deleteButton.Disable()
 		}
-		registerWindowDropHandler(windowDropHandlerNAND, func(position fyne.Position, uris []fyne.URI) {
-			if model.fs == nil || model.part == nil || model.readOnly {
-				return
-			}
-			hostPaths := make([]string, 0, len(uris))
-			for _, uri := range uris {
-				if uri == nil {
-					continue
-				}
-				if uri.Scheme() != "file" {
-					showError(fmt.Errorf("cannot copy non-file URI into NAND: %s", uri.String()))
-					return
-				}
-				hostPaths = append(hostPaths, uri.Path())
-			}
-			if len(hostPaths) == 0 {
-				return
-			}
-			dirPath := selectedDirPath()
-			if target, ok := rowAtAbsolute(position, ""); ok {
-				dirPath = target.path
-			}
-			copyHostPathsIn(dirPath, hostPaths)
-		})
-
-		choosePartitionButton = widget.NewButton("Choose another partition", rebuildPartitions)
-		updateCopyControls()
-		top := container.NewVBox(
-			widget.NewLabelWithStyle("Currently exploring "+model.part.Name, fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
-			container.NewHBox(choosePartitionButton, layout.NewSpacer()),
-			currentDirLabel,
+		top := container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+			dumpHeader(),
+			container.NewHBox(back, widget.NewLabelWithStyle(model.part.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
 		)
-		bottom := container.NewVBox(selectedPath, container.NewHBox(exportButton, importButton, newFolderButton, deleteButton), copyProgressContainer)
-		setContent(container.NewBorder(nandHeader(), nil, nil, nil, container.NewBorder(top, bottom, nil, nil, newNandListPanel(fileList))))
-	}
+		folderHeader := container.New(layout.NewCustomPaddedLayout(0, controlGap, 0, 0),
+			container.NewBorder(nil, nil, up, nil, currentDirLabel))
+		folderPanel := newSectionPanel(container.NewBorder(folderHeader, nil, nil, nil, listFrame))
+		bottom := container.NewVBox(selection, actions, copyProgress)
+		setPage(container.NewBorder(top, bottom, nil, nil, folderPanel))
+		if err := refreshRows(); err != nil {
+			setStatus("Couldn’t read the partition root. " + err.Error())
+		}
+		updateControls()
 
-	chooseNand = widget.NewButton("Open NAND", func() {
-		chooseNativeFile("Choose NAND dump", nil, func(path string) {
-			runAsync(nil, func() error {
-				return openDump(path)
-			}, func() {
-				readOnly.Disable()
-				status.SetText("Opened " + path)
-				updateCopyControls()
-				rebuildPartitions()
-			})
-		})
-	})
-	updateOpenNandImportance()
-	closeButton = widget.NewButton("Close NAND", closeNand)
-	closeButton.Importance = widget.DangerImportance
-	repairPartitionTableButton = widget.NewButton("Repair partition table", func() {
-		dialog.ShowConfirm(
-			"Repair partition table",
-			"This rewrites the Switch GPT layout, including the primary and backup partition tables. Continue only if you have a NAND backup.",
-			func(ok bool) {
-				if !ok {
+		if !model.readOnly {
+			registerWindowDropHandler(windowDropHandlerNAND, func(position fyne.Position, uris []fyne.URI) {
+				if operationRunning || !positionInObject(position, fileList) {
 					return
 				}
-				runAsync(func(loading bool) {
-					repairInProgress = loading
-					if loading {
-						status.SetText("Repairing partition table...")
+				var files []string
+				for _, uri := range uris {
+					if uri == nil || uri.Scheme() != "file" {
+						setStatus("Drop local files or folders to copy them into the dump.")
+						return
 					}
-					updateCopyControls()
-				}, repairPartitionTable, func() {
-					status.SetText("Partition table repaired for " + model.path)
-					updateCopyControls()
-					rebuildPartitions()
-					dialog.ShowInformation("Partition table", "Partition table repair completed.", mainWindow)
-				})
-			},
-			mainWindow,
-		)
-	})
-	repairPartitionTableButton.Importance = widget.DangerImportance
-	updateAdvancedControls()
-	showInitialScreen = func() {
-		setContent(container.NewStack(
-			container.NewCenter(chooseNand),
-			container.NewBorder(nil, container.NewHBox(layout.NewSpacer(), readOnly, layout.NewSpacer()), nil, nil),
-		))
+					files = append(files, uri.Path())
+				}
+				if len(files) == 0 {
+					return
+				}
+				folder := currentDir
+				if row := rowAt(position, ""); row != nil {
+					folder = row.node.path
+				}
+				copyIn(folder, files)
+			})
+		}
 	}
-	showInitialScreen()
-	updateCopyControls()
 
+	state.OnAdvancedSettingsChanged(func(bool) {
+		updateControls()
+		content.Refresh()
+	})
+	showStart()
 	return content
 }
+
+func (n *nandExplorerState) repairPartitionTable() (*gpt.Table, error) {
+	if n.readOnly {
+		return nil, fmt.Errorf("open the NAND for editing before repairing the partition table")
+	}
+	stat, err := n.raw.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if stat.Size() < nand.MinimumSwitchGPTSize() {
+		return nil, fmt.Errorf("the dump is %s and needs at least %s for a Switch GPT backup", formatBytes(stat.Size()), formatBytes(nand.MinimumSwitchGPTSize()))
+	}
+	writable, err := n.raw.Writable()
+	if err != nil {
+		return nil, err
+	}
+	table := nand.BuildSwitchGPTTable(n.table)
+	if err := table.Write(writable, stat.Size()); err != nil {
+		return nil, err
+	}
+	if file, err := n.raw.Sys(); err == nil && file != nil {
+		_ = file.Sync()
+	}
+	table, err = gpt.Read(n.raw, int(nand.SectorSize), int(nand.SectorSize))
+	if err != nil {
+		return nil, fmt.Errorf("partition table was written but could not be read back: %w", err)
+	}
+	if err := table.Verify(n.raw, uint64(stat.Size())); err != nil {
+		return nil, fmt.Errorf("partition table was written but verification failed: %w", err)
+	}
+	return table, nil
+}
+
+func openNandPartition(raw backend.Storage, part *gpt.Partition, keyset *keys.Keys) (fat.FileSystem, error) {
+	info := nxPartitionInfoFor(part)
+	partBackend := nand.NewNxPartBackend(raw, part.Start*nand.SectorSize, (part.End+1)*nand.SectorSize, 16, nand.SectorSize)
+	if !partitionHasMagic(raw, part, info) && info.hasBISKeyID {
+		if keyset == nil {
+			return nil, fmt.Errorf("choose prod.keys in Settings to open this encrypted partition")
+		}
+		if info.bisKeyID >= len(keyset.BisKey) || len(keyset.BisKey[info.bisKeyID]) != 32 {
+			return nil, fmt.Errorf("prod.keys must contain a 32-byte bis_key_%02d", info.bisKeyID)
+		}
+		key := keyset.BisKey[info.bisKeyID]
+		crypto, err := xtsn.NewXtsnCipher(key[:16], key[16:], 16384)
+		if err != nil {
+			return nil, err
+		}
+		partBackend.SetCrypto(crypto)
+		if !partitionBackendHasMagic(partBackend, part, info) {
+			return nil, fmt.Errorf("the partition couldn’t be decrypted with the configured prod.keys")
+		}
+	}
+	// The dump stays open while partitions are switched or fail to mount.
+	return fat_auto.Open(nandPartitionStorage{partBackend}, int64(part.Start*nand.SectorSize))
+}
+
+type nandPartitionStorage struct{ backend.Storage }
+
+func (nandPartitionStorage) Close() error { return nil }
 
 func nxPartitionInfoFor(part *gpt.Partition) nxPartitionInfo {
 	if part == nil {
@@ -831,17 +779,10 @@ func isMountablePartition(info nxPartitionInfo) bool {
 	return info.format == "fat12" || info.format == "fat32"
 }
 
-func newNandListPanel(content fyne.CanvasObject) fyne.CanvasObject {
-	background := canvas.NewRectangle(nxkitListColor(nxkitListColorBackground))
-	border := canvas.NewRectangle(color.NRGBA{A: 0})
-	border.StrokeColor = nxkitListColor(nxkitListColorBorder)
-	border.StrokeWidth = 1
-	return container.NewMax(background, content, border)
-}
-
 func newNandDragPreview(icon *widget.Icon, label *widget.Label) fyne.CanvasObject {
-	background := canvas.NewRectangle(nxkitListColor(nxkitListColorDrag))
-	background.StrokeColor = nxkitListColor(nxkitListColorBorder)
+	background := canvas.NewRectangle(nxkitThemeColor(fileListDragColor))
+	background.StrokeColor = nxkitThemeColor(fileListBorderColor)
+	background.CornerRadius = fileRowRadius
 	background.StrokeWidth = 1
 	content := container.New(layout.NewCustomPaddedHBoxLayout(4), icon, label)
 	paddedContent := container.New(layout.NewCustomPaddedLayout(3, 3, 6, 8), content)
@@ -913,7 +854,7 @@ func newNandFileListRow(
 	index int,
 	selected bool,
 	readOnly bool,
-	onSelect func(string),
+	onSelect func(),
 	onOpenDir func(string),
 	onDragMove func(string, fyne.Position),
 	onDragEnd func(string, fyne.Position),
@@ -928,24 +869,25 @@ func newNandFileListRow(
 		onDragMove: onDragMove,
 		onDragEnd:  onDragEnd,
 	}
+	if node.isDir && onOpenDir != nil {
+		row.open = widget.NewButtonWithIcon("Open", theme.NavigateNextIcon(), func() { onOpenDir(node.path) })
+	}
 	row.ExtendBaseWidget(row)
 	return row
 }
 
 func (r *nandFileListRow) Tapped(_ *fyne.PointEvent) {
 	if r.onSelect != nil {
-		r.onSelect(r.node.path)
+		r.onSelect()
 	}
-	if !r.node.isDir || r.onOpenDir == nil {
-		return
-	}
-	now := time.Now()
-	if !r.lastTapAt.IsZero() && now.Sub(r.lastTapAt) <= nandDirectoryOpenTapThreshold {
-		r.lastTapAt = time.Time{}
+}
+
+func (r *nandFileListRow) DoubleTapped(event *fyne.PointEvent) {
+	if r.open != nil && !r.open.Disabled() && r.onOpenDir != nil {
 		r.onOpenDir(r.node.path)
 		return
 	}
-	r.lastTapAt = now
+	r.Tapped(event)
 }
 
 func (r *nandFileListRow) Dragged(event *fyne.DragEvent) {
@@ -970,135 +912,67 @@ func (r *nandFileListRow) DragEnd() {
 }
 
 func (r *nandFileListRow) Cursor() desktop.Cursor {
-	if r.node.isDir || (!r.readOnly && r.node.path != "/") {
-		return desktop.PointerCursor
-	}
-	if r.readOnly || r.node.path == "/" {
-		return desktop.DefaultCursor
-	}
 	return desktop.PointerCursor
 }
 
+func (r *nandFileListRow) MouseIn(*desktop.MouseEvent) {
+	r.hovered = true
+	r.Refresh()
+}
+
+func (r *nandFileListRow) MouseMoved(*desktop.MouseEvent) {}
+
+func (r *nandFileListRow) MouseOut() {
+	r.hovered = false
+	r.Refresh()
+}
+
 func (r *nandFileListRow) CreateRenderer() fyne.WidgetRenderer {
-	background := canvas.NewRectangle(nxkitListColor(nxkitListColorRowEven))
-	typeIcon := widget.NewIcon(nil)
-	nameText := canvas.NewText("", nxkitThemeColor(theme.ColorNameForeground))
-	nameText.TextStyle = fyne.TextStyle{Monospace: true}
-	nameText.TextSize = theme.Size(theme.SizeNameText)
-	sizeText := canvas.NewText("", nxkitThemeColor(theme.ColorNameForeground))
-	sizeText.Alignment = fyne.TextAlignTrailing
-	sizeText.TextStyle = fyne.TextStyle{Monospace: true}
-	sizeText.TextSize = theme.Size(theme.SizeNameText)
+	icon := theme.FileIcon()
+	var trailing fyne.CanvasObject
+	switch {
+	case r.node.isParent:
+		icon = theme.NavigateBackIcon()
+	case r.node.isDir:
+		icon = theme.FolderIcon()
+	default:
+		trailing = widget.NewLabelWithStyle(formatBytes(r.node.size), fyne.TextAlignTrailing, fyne.TextStyle{Monospace: true})
+	}
+	if r.open != nil {
+		trailing = r.open
+	}
+	background := canvas.NewRectangle(color.Transparent)
+	background.CornerRadius = fileRowRadius
+	content := newFileRowContent(r.node.name, icon, trailing)
 	renderer := &nandFileListRowRenderer{
-		row:        r,
-		background: background,
-		typeIcon:   typeIcon,
-		nameText:   nameText,
-		sizeText:   sizeText,
-		objects:    []fyne.CanvasObject{background, typeIcon, nameText, sizeText},
+		WidgetRenderer: widget.NewSimpleRenderer(container.NewStack(background, content)),
+		row:            r,
+		background:     background,
 	}
 	renderer.Refresh()
 	return renderer
 }
 
-func (r *nandFileListRowRenderer) Layout(size fyne.Size) {
-	r.background.Move(fyne.NewPos(0, 0))
-	r.background.Resize(size)
-
-	iconSize := float32(16)
-	iconY := (size.Height - iconSize) / 2
-	typeIconX := float32(6)
-	r.typeIcon.Move(fyne.NewPos(typeIconX, iconY))
-	r.typeIcon.Resize(fyne.NewSize(iconSize, iconSize))
-
-	nameX := typeIconX + iconSize + 6
-	if nameX > size.Width {
-		nameX = 0
-	}
-	sizeWidth := float32(0)
-	if !r.row.node.isDir {
-		sizeWidth = r.sizeText.MinSize().Width + 12
-	}
-	sizeX := size.Width - sizeWidth - 12
-	if sizeX < nameX {
-		sizeX = nameX
-	}
-	nameWidth := sizeX - nameX - 8
-	if nameWidth < 0 {
-		nameWidth = 0
-	}
-
-	displayName := truncateTextToWidth(r.row.node.name, nameWidth, r.nameText.TextSize, r.nameText.TextStyle)
-	if r.nameText.Text != displayName {
-		r.nameText.Text = displayName
-		r.nameText.Refresh()
-	}
-
-	nameHeight := r.nameText.MinSize().Height
-	nameY := (size.Height - nameHeight) / 2
-	if nameY < 0 {
-		nameY = 0
-		nameHeight = size.Height
-	}
-	r.nameText.Move(fyne.NewPos(nameX, nameY))
-	r.nameText.Resize(fyne.NewSize(nameWidth, nameHeight))
-
-	sizeHeight := r.sizeText.MinSize().Height
-	sizeY := (size.Height - sizeHeight) / 2
-	if sizeY < 0 {
-		sizeY = 0
-		sizeHeight = size.Height
-	}
-	r.sizeText.Move(fyne.NewPos(sizeX, sizeY))
-	r.sizeText.Resize(fyne.NewSize(sizeWidth, sizeHeight))
-}
-
-func (r *nandFileListRowRenderer) MinSize() fyne.Size {
-	return fyne.NewSize(320, 28)
-}
-
 func (r *nandFileListRowRenderer) Refresh() {
-	textColor := nxkitThemeColor(theme.ColorNameForeground)
-	if r.row.selected && !r.row.dropTarget && !r.row.dragging {
-		textColor = nxkitThemeColor(theme.ColorNameForegroundOnPrimary)
+	r.background.StrokeWidth = 0
+	switch {
+	case r.row.dropTarget:
+		r.background.FillColor = nxkitThemeColor(fileListDropColor)
+	case r.row.dragging:
+		r.background.FillColor = nxkitThemeColor(fileListDragColor)
+	case r.row.selected:
+		r.background.FillColor = nxkitThemeColor(panelSelectionColor)
+		r.background.StrokeColor = nxkitThemeColor(theme.ColorNamePrimary)
+		r.background.StrokeWidth = 1
+	case r.row.hovered:
+		r.background.FillColor = nxkitThemeColor(fileListHoverColor)
+	case r.row.index%2 != 0:
+		r.background.FillColor = nxkitThemeColor(fileListStripeColor)
+	default:
+		r.background.FillColor = color.Transparent
 	}
-	r.nameText.Color = textColor
-	r.nameText.TextSize = theme.Size(theme.SizeNameText)
-	r.sizeText.Color = textColor
-	r.sizeText.TextSize = theme.Size(theme.SizeNameText)
-	if r.row.dropTarget {
-		r.background.FillColor = nxkitListColor(nxkitListColorDropTarget)
-	} else if r.row.dragging {
-		r.background.FillColor = nxkitListColor(nxkitListColorDrag)
-	} else if r.row.selected {
-		r.background.FillColor = nxkitThemeColor(theme.ColorNameSelection)
-	} else if r.row.index%2 == 0 {
-		r.background.FillColor = nxkitListColor(nxkitListColorRowEven)
-	} else {
-		r.background.FillColor = nxkitListColor(nxkitListColorRowOdd)
-	}
-	r.background.Refresh()
-
-	if r.row.node.isDir {
-		if r.row.node.isParent {
-			r.typeIcon.SetResource(theme.NavigateBackIcon())
-		} else {
-			r.typeIcon.SetResource(theme.FolderIcon())
-		}
-		r.sizeText.Text = ""
-	} else {
-		r.typeIcon.SetResource(theme.FileIcon())
-		r.sizeText.Text = formatBytes(r.row.node.size)
-	}
-	r.nameText.Refresh()
-	r.sizeText.Refresh()
+	r.WidgetRenderer.Refresh()
 }
-
-func (r *nandFileListRowRenderer) Objects() []fyne.CanvasObject {
-	return r.objects
-}
-
-func (r *nandFileListRowRenderer) Destroy() {}
 
 func (n *nandExplorerState) children(path string) ([]nandNode, error) {
 	if children, ok := n.nodeCache[path]; ok {
@@ -1114,10 +988,7 @@ func (n *nandExplorerState) children(path string) ([]nandNode, error) {
 		if name == "." || name == ".." {
 			continue
 		}
-		childPath := filepath.Join(path, name)
-		if path == "/" {
-			childPath = "/" + name
-		}
+		childPath := nandChildPath(path, name)
 		node := nandNode{name: name, path: childPath, size: entry.Size(), isDir: entry.IsDir()}
 		children = append(children, node)
 		n.nodeLookup[childPath] = node
@@ -1147,11 +1018,26 @@ func (n *nandExplorerState) copyFileOut(pathInNand string, destPath string) erro
 		return err
 	}
 	defer file.Close()
-	out, err := os.Create(destPath)
+	// Check the actual output file before truncating it, including aliases of the dump.
+	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY, 0666)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
+	info, err := out.Stat()
+	if err != nil {
+		return err
+	}
+	same, err := nand.IsDumpFile(n.raw, info)
+	if err != nil {
+		return err
+	}
+	if same {
+		return fmt.Errorf("choose a destination outside the open dump and its parts")
+	}
+	if err := out.Truncate(0); err != nil {
+		return err
+	}
 	buf := make([]byte, 1024*1024)
 	var off int64
 	for {
@@ -1163,7 +1049,7 @@ func (n *nandExplorerState) copyFileOut(pathInNand string, destPath string) erro
 			off += int64(read)
 		}
 		if err == io.EOF {
-			return nil
+			return out.Close()
 		}
 		if err != nil {
 			return err
@@ -1311,7 +1197,7 @@ func (n *nandExplorerState) moveEntry(sourcePath string, targetDirPath string) e
 		return fmt.Errorf("cannot move a directory into itself")
 	}
 
-	targetPath := nandChildPath(targetDirPath, filepath.Base(sourcePath))
+	targetPath := nandChildPath(targetDirPath, path.Base(sourcePath))
 	if targetPath == sourcePath {
 		return nil
 	}
@@ -1346,7 +1232,7 @@ func nandChildPath(dirPathInNand string, name string) string {
 	if dirPathInNand == "" || dirPathInNand == "." || dirPathInNand == "/" {
 		return "/" + name
 	}
-	return filepath.Join(dirPathInNand, name)
+	return path.Join(dirPathInNand, name)
 }
 
 func isSameOrDescendantNandPath(path string, parent string) bool {
@@ -1360,32 +1246,6 @@ func isSameOrDescendantNandPath(path string, parent string) bool {
 		return strings.HasPrefix(path, "/")
 	}
 	return strings.HasPrefix(path, parent+"/")
-}
-
-func truncateTextToWidth(text string, maxWidth float32, textSize float32, textStyle fyne.TextStyle) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	if fyne.MeasureText(text, textSize, textStyle).Width <= maxWidth {
-		return text
-	}
-	suffix := "..."
-	if fyne.MeasureText(suffix, textSize, textStyle).Width > maxWidth {
-		return ""
-	}
-	runes := []rune(text)
-	low := 0
-	high := len(runes)
-	for low < high {
-		mid := (low + high + 1) / 2
-		candidate := string(runes[:mid]) + suffix
-		if fyne.MeasureText(candidate, textSize, textStyle).Width <= maxWidth {
-			low = mid
-		} else {
-			high = mid - 1
-		}
-	}
-	return string(runes[:low]) + suffix
 }
 
 func truncateNandDragPreviewName(name string) string {

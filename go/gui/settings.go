@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"fmt"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -12,87 +11,113 @@ import (
 )
 
 func SettingsTab() fyne.CanvasObject {
-	status := widget.NewLabel("")
-	status.Wrapping = fyne.TextWrapBreak
-	searchPaths := widget.NewRichTextFromMarkdown("By default NXKit searches:\n\n- `" + strings.Join(state.ProdKeysSearchPaths, "`\n- `") + "`")
-	searchPaths.Wrapping = fyne.TextWrapBreak
-	description := widget.NewRichTextFromMarkdown("Prod keys are required for creating NSPs with the NRO Forwarder and for reading encrypted NAND partitions.")
-	description.Wrapping = fyne.TextWrapWord
-	advanced := widget.NewCheck("Show Advanced Settings", func(checked bool) {
-		state.SetShowAdvanced(checked)
-	})
-	advanced.SetChecked(state.ShowAdvanced)
-	versionStyle := widget.RichTextStyle{
-		ColorName: theme.ColorNamePrimary,
-		Inline:    true,
-		SizeName:  theme.SizeNameCaptionText,
-		TextStyle: fyne.TextStyle{Monospace: true},
-	}
-	version := widget.NewRichText(
-		&widget.TextSegment{Text: "version ", Style: versionStyle},
-		&widget.TextSegment{
-			Text: packageVersion,
-			Style: widget.RichTextStyle{
-				ColorName: theme.ColorNameError,
-				Inline:    true,
-				SizeName:  theme.SizeNameCaptionText,
-				TextStyle: fyne.TextStyle{Monospace: true},
-			},
-		},
-	)
+	return newSettingsTab(chooseNativeFile)
+}
 
-	var clearKeys *widget.Button
-	refreshStatus := func() {
-		noKeysConfigured := state.KeysPath == ""
-		if noKeysConfigured {
-			status.SetText("No prod.keys configured.")
+func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) fyne.CanvasObject {
+	status := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	path := newWrappingPathLabel("")
+	feedback := widget.NewLabel("")
+	feedback.Wrapping = fyne.TextWrapWord
+	feedback.Hide()
+
+	var content *fyne.Container
+	setFeedback := func(message string) {
+		feedback.SetText(message)
+		if message == "" {
+			feedback.Hide()
 		} else {
-			status.SetText(fmt.Sprintf("Configured keys: %s", state.KeysPath))
+			feedback.Show()
 		}
-		if clearKeys != nil {
-			if noKeysConfigured {
-				clearKeys.Disable()
-			} else {
-				clearKeys.Enable()
-			}
-		}
+		content.Refresh()
 	}
-	refreshStatus()
 
-	chooseKeys := widget.NewButton("Manually select keys", func() {
-		chooseNativeFile("Choose prod.keys", []nativeFileFilter{
+	clearKeys := widget.NewButton("Clear keys", nil)
+	clearKeys.Importance = widget.LowImportance
+	refreshStatus := func() {
+		if state.KeysPath == "" {
+			status.SetText("No prod.keys configured")
+			path.Hide()
+			clearKeys.Disable()
+			return
+		}
+		if state.keysDetected {
+			status.SetText("Detected automatically")
+		} else {
+			status.SetText("Selected manually")
+		}
+		path.SetText(state.KeysPath)
+		path.Show()
+		clearKeys.Enable()
+	}
+
+	chooseKeys := widget.NewButtonWithIcon("Choose prod.keys…", theme.FileIcon(), func() {
+		chooseFile("Choose prod.keys", []nativeFileFilter{
 			extensionFilter("prod.keys", ".keys"),
 		}, func(path string) {
 			if err := state.SetKeysPath(path); err != nil {
-				showError(err)
+				setFeedback("Couldn’t load prod.keys. " + err.Error())
 				return
 			}
 			refreshStatus()
+			setFeedback("")
 		})
 	})
+	chooseKeys.Importance = widget.HighImportance
 
-	clearKeys = widget.NewButton("Clear selected keys", func() {
+	clearKeys.OnTapped = func() {
 		state.ClearKeys()
 		refreshStatus()
+		setFeedback("")
+	}
+	reloadKeys := widget.NewButton("Search default locations", func() {
+		found := state.LoadDefaultKeys()
+		refreshStatus()
+		switch {
+		case found:
+			setFeedback("")
+		case state.KeysPath != "":
+			setFeedback("No prod.keys found in the default locations. Your current keys are still in use.")
+		default:
+			setFeedback("No prod.keys found in the default locations. Choose the file to add it manually.")
+		}
 	})
-	clearKeys.Importance = widget.DangerImportance
 	refreshStatus()
 
-	reloadKeys := widget.NewButton("Search default paths", func() {
-		state.ClearKeys()
-		state.LoadDefaultKeys()
-		refreshStatus()
-	})
+	description := widget.NewLabel("Used to create NSP forwarders, compress NSP packages, and read encrypted NAND partitions.")
+	description.Wrapping = fyne.TextWrapWord
+	searchLocations := newWrappingPathLabel(strings.Join(state.ProdKeysSearchPaths, "\n"))
+	locations := widget.NewAccordion(widget.NewAccordionItem("Default search locations", searchLocations))
+	if len(state.ProdKeysSearchPaths) == 0 {
+		locations.Hide()
+		reloadKeys.Disable()
+	}
 
-	content := container.NewVBox(
-		widget.NewLabelWithStyle("Select Prod Keys", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		status,
-		container.NewHBox(chooseKeys, clearKeys, reloadKeys, layout.NewSpacer()),
+	advanced := widget.NewCheck("Show advanced settings", state.SetShowAdvanced)
+	advanced.SetChecked(state.ShowAdvanced)
+	versionLabelStyle := widget.RichTextStyle{
+		ColorName: theme.ColorNamePrimary,
+		SizeName:  theme.SizeNameCaptionText,
+		TextStyle: fyne.TextStyle{Monospace: true},
+		Inline:    true,
+	}
+	versionNumberStyle := versionLabelStyle
+	versionNumberStyle.ColorName = theme.ColorNameError
+	version := widget.NewRichText(
+		&widget.TextSegment{Text: "version ", Style: versionLabelStyle},
+		&widget.TextSegment{Text: packageVersion, Style: versionNumberStyle},
+	)
+
+	keysPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		newSectionHeading("Prod keys"),
 		description,
-		searchPaths,
 		widget.NewSeparator(),
-		widget.NewLabelWithStyle("Other toggles", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		advanced,
+		status, path,
+		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), chooseKeys, reloadKeys, clearKeys),
+		feedback, locations,
+	))
+	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
+		keysPanel, newSectionPanel(advanced),
 	)
 	footer := container.NewHBox(layout.NewSpacer(), version)
 

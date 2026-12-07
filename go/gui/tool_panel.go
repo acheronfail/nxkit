@@ -2,55 +2,107 @@ package gui
 
 import (
 	"image/color"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
 
-const toolPanelCornerRadius = 8
+const (
+	panelCornerRadius = 8
+	panelInset        = 12
+	panelGap          = 12
+	controlGap        = 8
+)
 
-type toolPanelBorder struct {
+type panelBackground struct {
 	widget.BaseWidget
+	fillName     fyne.ThemeColorName
+	strokeName   fyne.ThemeColorName
+	cornerRadius float32
 }
 
-func newToolPanelBorder() *toolPanelBorder {
-	border := &toolPanelBorder{}
+func newPanelBorder() *panelBackground {
+	return newPanelBackground("", theme.ColorNameSeparator)
+}
+
+func newPanelBackground(fill, stroke fyne.ThemeColorName) *panelBackground {
+	border := &panelBackground{fillName: fill, strokeName: stroke, cornerRadius: panelCornerRadius}
 	border.ExtendBaseWidget(border)
 	return border
 }
 
-func (b *toolPanelBorder) CreateRenderer() fyne.WidgetRenderer {
+func newSectionPanel(content fyne.CanvasObject) *fyne.Container {
+	return container.NewStack(
+		newPanelBackground(panelSurfaceColor, theme.ColorNameSeparator),
+		container.New(layout.NewCustomPaddedLayout(panelInset, panelInset, panelInset, panelInset), content),
+	)
+}
+
+func newSectionHeading(text string) *widget.RichText {
+	return widget.NewRichText(&widget.TextSegment{
+		Text: strings.ToUpper(text),
+		Style: widget.RichTextStyle{
+			SizeName:  theme.SizeNameCaptionText,
+			TextStyle: fyne.TextStyle{Bold: true},
+			ColorName: sectionHeadingColor,
+		},
+	})
+}
+
+func newPageTitleSegment(text string) *widget.TextSegment {
+	return &widget.TextSegment{
+		Text: text,
+		Style: widget.RichTextStyle{
+			SizeName:  theme.SizeNameHeadingText,
+			TextStyle: fyne.TextStyle{Bold: true},
+			ColorName: theme.ColorNameForeground,
+		},
+	}
+}
+
+func (b *panelBackground) CreateRenderer() fyne.WidgetRenderer {
 	border := canvas.NewRectangle(color.Transparent)
-	border.CornerRadius = toolPanelCornerRadius
-	border.StrokeWidth = 1
-	renderer := &toolPanelBorderRenderer{panel: b, border: border}
+	border.CornerRadius = b.cornerRadius
+	if b.strokeName != "" {
+		border.StrokeWidth = 1
+	}
+	renderer := &panelBackgroundRenderer{panel: b, border: border}
 	renderer.Refresh()
 	return renderer
 }
 
-type toolPanelBorderRenderer struct {
-	panel  *toolPanelBorder
+type panelBackgroundRenderer struct {
+	panel  *panelBackground
 	border *canvas.Rectangle
 }
 
-func (r *toolPanelBorderRenderer) Layout(size fyne.Size) {
+func (r *panelBackgroundRenderer) Layout(size fyne.Size) {
 	r.border.Resize(size)
 }
 
-func (*toolPanelBorderRenderer) MinSize() fyne.Size {
+func (*panelBackgroundRenderer) MinSize() fyne.Size {
 	return fyne.NewSize(0, 0)
 }
 
-func (r *toolPanelBorderRenderer) Refresh() {
+func (r *panelBackgroundRenderer) Refresh() {
 	variant := fyne.CurrentApp().Settings().ThemeVariant()
-	r.border.StrokeColor = r.panel.Theme().Color(theme.ColorNameInputBorder, variant)
+	th := r.panel.Theme()
+	if r.panel.fillName != "" {
+		r.border.FillColor = th.Color(r.panel.fillName, variant)
+	}
+	if r.panel.strokeName != "" {
+		r.border.StrokeColor = th.Color(r.panel.strokeName, variant)
+	}
 	r.border.Refresh()
 }
 
-func (r *toolPanelBorderRenderer) Objects() []fyne.CanvasObject {
+func (r *panelBackgroundRenderer) Objects() []fyne.CanvasObject {
 	return []fyne.CanvasObject{r.border}
 }
 
-func (*toolPanelBorderRenderer) Destroy() {}
+func (*panelBackgroundRenderer) Destroy() {}

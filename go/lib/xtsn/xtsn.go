@@ -110,9 +110,7 @@ func (x *XtsnCipher) updateTweak(tweak []byte) {
 
 func (x *XtsnCipher) processChunks(input []byte, tweak []byte, chunkOffset *uint64, totalChunks, runs uint64, update func([]byte, []byte)) {
 	tweak64bit := (*[2]uint64)(unsafe.Pointer(&tweak[0]))
-	// Reinterpret byte slice as uint64 slice with [1<<30] for capacity
-	// then limit length with [:len(input)/8] to match input bytes
-	inputUint64 := (*[1 << 30]uint64)(unsafe.Pointer(&input[0]))[:len(input)/8]
+	inputUint64 := unsafe.Slice((*uint64)(unsafe.Pointer(unsafe.SliceData(input))), len(input)/8)
 
 	for i := uint64(0); i < runs; i++ {
 		if *chunkOffset >= totalChunks {

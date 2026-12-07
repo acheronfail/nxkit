@@ -1,31 +1,28 @@
 package gui
 
-import (
-	"fmt"
-
-	"fyne.io/fyne/v2"
-)
+import "fyne.io/fyne/v2"
 
 type toolDropTarget struct {
-	region fyne.CanvasObject
-	onDrop func(string)
+	region    fyne.CanvasObject
+	onDrop    func(string)
+	onInvalid func(string)
 }
 
 func newToolDropTarget(region fyne.CanvasObject, onDrop func(string)) *toolDropTarget {
 	return &toolDropTarget{region: region, onDrop: onDrop}
 }
 
-func (t *toolDropTarget) contains(position fyne.Position) bool {
+func positionInObject(position fyne.Position, region fyne.CanvasObject) bool {
 	app := fyne.CurrentApp()
-	if app == nil || t.region == nil {
+	if app == nil || region == nil || !region.Visible() {
 		return false
 	}
-	origin := app.Driver().AbsolutePositionForObject(t.region)
-	size := t.region.Size()
+	origin := app.Driver().AbsolutePositionForObject(region)
+	size := region.Size()
 	return position.X >= origin.X &&
-		position.X <= origin.X+size.Width &&
+		position.X < origin.X+size.Width &&
 		position.Y >= origin.Y &&
-		position.Y <= origin.Y+size.Height
+		position.Y < origin.Y+size.Height
 }
 
 func (t *toolDropTarget) drop(path string) {
@@ -37,7 +34,7 @@ func (t *toolDropTarget) drop(path string) {
 func handleToolDrop(position fyne.Position, uris []fyne.URI, targets []*toolDropTarget) {
 	var target *toolDropTarget
 	for _, candidate := range targets {
-		if candidate != nil && candidate.contains(position) {
+		if candidate != nil && positionInObject(position, candidate.region) {
 			target = candidate
 			break
 		}
@@ -46,12 +43,16 @@ func handleToolDrop(position fyne.Position, uris []fyne.URI, targets []*toolDrop
 		return
 	}
 	if len(uris) != 1 || uris[0] == nil {
-		showError(fmt.Errorf("drop exactly one file onto a tool"))
+		if target.onInvalid != nil {
+			target.onInvalid("Drop one item at a time.")
+		}
 		return
 	}
 	uri := uris[0]
 	if uri.Scheme() != "file" {
-		showError(fmt.Errorf("cannot use non-file URI with this tool: %s", uri.String()))
+		if target.onInvalid != nil {
+			target.onInvalid("Drop a local file or use the file picker.")
+		}
 		return
 	}
 	target.drop(uri.Path())

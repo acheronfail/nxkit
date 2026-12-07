@@ -41,25 +41,38 @@ func StartGuiApp(options Options) {
 
 	payloadInjector := newPayloadInjectorTab()
 	payloadInjectorItem := newScrollableTabItem("Payload Injector", payloadInjector.content)
-	nandExplorerItem := newScrollableTabItem("NAND Explorer", NandExplorerTab())
-	toolsItem := newScrollableTabItem("Tools", ToolsTab())
-	tabs := container.NewAppTabs(
+	nandExplorerItem := container.NewTabItem("NAND Explorer", newPaddedTabContent(NandExplorerTab()))
+	settingsItem := newScrollableTabItem("Settings", SettingsTab())
+	var tabs *appTabs
+	openSettings := func() { tabs.Select(settingsItem) }
+	forwarderDeps := defaultForwarderDependencies()
+	forwarderDeps.openSettings = openSettings
+	forwarder := newForwarderTab(forwarderDeps)
+	forwarderItem := newScrollableTabItem("NRO Forwarder", forwarder.content)
+	toolsDeps := defaultToolsTabDependencies()
+	toolsDeps.openSettings = openSettings
+	toolsView := newToolsTab(toolsDeps)
+	toolsItem := container.NewTabItem("Tools", toolsView.content)
+	tabs = newAppTabs(
 		payloadInjectorItem,
-		newScrollableTabItem("NRO Forwarder", NroForwarderTab()),
+		forwarderItem,
 		nandExplorerItem,
 		toolsItem,
-		newScrollableTabItem("Settings", SettingsTab()),
+		settingsItem,
 	)
 
-	tabs.SetTabLocation(container.TabLocationTop)
 	tabs.OnSelected = func(item *container.TabItem) {
 		switch item {
 		case nandExplorerItem:
 			setActiveWindowDropHandler(windowDropHandlerNAND)
 		case toolsItem:
 			setActiveWindowDropHandler(windowDropHandlerTools)
+			toolsView.refreshKeys()
 		default:
 			setActiveWindowDropHandler("")
+		}
+		if item == forwarderItem {
+			forwarder.refreshKeys()
 		}
 		if item == payloadInjectorItem {
 			payloadInjector.startWatching()
@@ -83,7 +96,7 @@ func StartGuiApp(options Options) {
 		})
 	}
 
-	mainWindow.SetContent(tabs)
+	mainWindow.SetContent(tabs.content)
 	mainWindow.SetOnDropped(dispatchWindowDrop)
 	payloadInjector.startWatching()
 
@@ -91,9 +104,16 @@ func StartGuiApp(options Options) {
 }
 
 func newScrollableTabItem(text string, content fyne.CanvasObject) *container.TabItem {
-	paddedContent := container.New(
+	return container.NewTabItem(text, newTabScroll(content))
+}
+
+func newTabScroll(content fyne.CanvasObject) *container.Scroll {
+	return container.NewVScroll(newPaddedTabContent(content))
+}
+
+func newPaddedTabContent(content fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(
 		layout.NewCustomPaddedLayout(tabContentPadding, tabContentPadding, tabContentPadding, tabContentPadding),
 		content,
 	)
-	return container.NewTabItem(text, container.NewVScroll(paddedContent))
 }

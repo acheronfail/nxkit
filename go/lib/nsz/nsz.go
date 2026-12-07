@@ -27,6 +27,8 @@ const (
 	nczBlockMagic   = "NCZBLOCK"
 )
 
+// ProgressFunc reports bytes processed. A zero total indicates a phase with
+// no byte estimate.
 type ProgressFunc func(done, total int64)
 
 type progressCounter struct {
@@ -178,7 +180,12 @@ func transformPFS0(ctx context.Context, inPath, outPath string, progress Progres
 		entries = append(entries, pfs0.BuildEntry{Name: name, Path: tmpPath})
 	}
 
-	if _, err := pfs0.Build(outPath, entries); err != nil {
+	// Transforming entries and writing the final package are separate phases.
+	// Signal that the latter has no byte estimate before starting the write.
+	if progress != nil {
+		progress(0, 0)
+	}
+	if _, err := pfs0.BuildNewContext(ctx, outPath, entries); err != nil {
 		return err
 	}
 	counter.Complete()

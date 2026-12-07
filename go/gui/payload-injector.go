@@ -2,6 +2,7 @@ package gui
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,10 @@ import (
 	"github.com/acheronfail/nxkit/lib/inject"
 )
 
-const payloadDirectoryWatchInterval = 1 * time.Second
+const (
+	payloadDirectoryWatchInterval = 1 * time.Second
+	payloadListMaxHeight          = 224
+)
 
 var (
 	//go:embed markdown/rcm-help.linux.md
@@ -41,10 +45,11 @@ type payloadDownloadOption struct {
 }
 
 type payloadInjectorTab struct {
-	content   fyne.CanvasObject
-	reload    func()
-	watchMu   sync.Mutex
-	watchStop chan struct{}
+	content             fyne.CanvasObject
+	reload              func()
+	setConnectionStatus func(string)
+	watchMu             sync.Mutex
+	watchStop           chan struct{}
 }
 
 var payloadDownloadOptions = []payloadDownloadOption{
@@ -78,7 +83,7 @@ func getPayloads() ([]string, error) {
 
 	var payloads []string
 	for _, file := range files {
-		if !file.IsDir() && strings.HasSuffix(file.Name(), ".bin") {
+		if !file.IsDir() && isPayloadFile(file.Name()) {
 			payloads = append(payloads, filepath.Join(state.PayloadDirectory, file.Name()))
 		}
 	}
@@ -91,16 +96,40 @@ func PayloadInjectorTab() fyne.CanvasObject {
 }
 
 func newPayloadInjectorTab() *payloadInjectorTab {
-	emptyWidget := widget.NewLabelWithStyle("No payloads found.", fyne.TextAlignCenter, fyne.TextStyle{Monospace: true})
+	return newPayloadInjectorView(chooseNativeFile)
+}
+
+func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(string))) *payloadInjectorTab {
+	var reloadPaths func()
+	var content *fyne.Container
+	connection := widget.NewLabelWithStyle("Checking for a Switch…", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	addPayload := func() {
+		chooseFile("Add a payload", []nativeFileFilter{
+			extensionFilter("Payload files", ".bin"),
+		}, func(path string) {
+			if !isPayloadFile(path) {
+				showError(fmt.Errorf("choose a .bin payload file"))
+				return
+			}
+			runAsync(nil, func() error {
+				return copyPayloadFile(path, state.PayloadDirectory)
+			}, reloadPaths)
+		})
+	}
+	emptyMessage := toolHeading("No payloads yet")
+	emptyAdd := widget.NewButtonWithIcon("Add payload…", theme.ContentAddIcon(), addPayload)
+	emptyAdd.Importance = widget.HighImportance
+	emptyState := container.NewVBox(emptyMessage, container.NewHBox(emptyAdd))
+	listAdd := widget.NewButton("Add payload…", addPayload)
+	listAdd.Hide()
 	output := newPayloadOutput()
 	output.Hide()
 
 	payloadRows := container.New(layout.NewCustomPaddedVBoxLayout(0))
-	payloadList := container.NewVScroll(payloadRows)
-	payloadListContent := container.NewStack(payloadList)
-	payloadListPanel := newNandListPanel(payloadListContent)
+	payloadList, payloadListFrame := newFileList(payloadRows)
+	payloadListContent := container.NewStack(payloadListFrame)
 
-	reloadPaths := func() {
+	reloadPaths = func() {
 		payloadPaths, err := getPayloads()
 		if err != nil {
 			showError(err)
@@ -110,120 +139,98 @@ func newPayloadInjectorTab() *payloadInjectorTab {
 		if len(payloadPaths) > 0 {
 			rows := make([]fyne.CanvasObject, 0, len(payloadPaths))
 			for i, payloadPath := range payloadPaths {
-				rows = append(rows, newPayloadListRow(payloadPath, i, output))
+				rows = append(rows, newPayloadListRow(payloadPath, i%2 != 0, output))
 			}
 			payloadRows.Objects = rows
 			payloadRows.Refresh()
-			payloadListContent.Objects = []fyne.CanvasObject{payloadList}
+			payloadList.SetMinSize(fyne.NewSize(0, min(payloadRows.MinSize().Height, payloadListMaxHeight)))
+			payloadListContent.Objects = []fyne.CanvasObject{payloadListFrame}
+			listAdd.Show()
 		} else {
 			payloadRows.Objects = nil
 			payloadRows.Refresh()
-			payloadListContent.Objects = []fyne.CanvasObject{container.NewCenter(emptyWidget)}
+			payloadListContent.Objects = []fyne.CanvasObject{emptyState}
+			listAdd.Hide()
 		}
-		payloadListContent.Refresh()
+		content.Refresh()
 	}
 
-	reloadPaths()
-
-	nxkitApp.Lifecycle().SetOnEnteredForeground(reloadPaths)
-
-	payloadSelectOptions := []string{"select payload"}
+	payloadSelectOptions := make([]string, 0, len(payloadDownloadOptions))
 	payloadByDisplayName := make(map[string]payloadDownloadOption, len(payloadDownloadOptions))
 	for _, option := range payloadDownloadOptions {
 		payloadSelectOptions = append(payloadSelectOptions, option.displayName)
 		payloadByDisplayName[option.displayName] = option
 	}
 
-	downloadDetails := widget.NewRichTextFromMarkdown("Select a payload to see where to download it.")
+	downloadDetails := widget.NewRichTextFromMarkdown("")
 	downloadDetails.Wrapping = fyne.TextWrapWord
-	payloadSelect := widget.NewSelect(payloadSelectOptions, func(displayName string) {
+	downloadDetails.Hide()
+	payloadSelect := widget.NewSelect(payloadSelectOptions, nil)
+	payloadSelect.PlaceHolder = "Choose a payload"
+	openPayloadLink := widget.NewButton("Open download page", func() {
+		if option, ok := payloadByDisplayName[payloadSelect.Selected]; ok {
+			showError(openExternalURL(option.link))
+		}
+	})
+	openPayloadLink.Disable()
+	payloadSelect.OnChanged = func(displayName string) {
 		option, ok := payloadByDisplayName[displayName]
 		if !ok {
-			downloadDetails.ParseMarkdown("Select a payload to see where to download it.")
-			return
+			openPayloadLink.Disable()
+			downloadDetails.Hide()
+		} else {
+			openPayloadLink.Enable()
+			downloadDetails.ParseMarkdown(option.markdown)
+			if option.markdown != "" {
+				downloadDetails.Show()
+			} else {
+				downloadDetails.Hide()
+			}
 		}
-		content := fmt.Sprintf("Opens `%s`", option.link)
-		if option.markdown != "" {
-			content += "\n\n" + option.markdown
-		}
-		downloadDetails.ParseMarkdown(content)
-	})
-	payloadSelect.SetSelected("select payload")
-	openPayloadLink := widget.NewButton("Open download page", func() {
-		option, ok := payloadByDisplayName[payloadSelect.Selected]
-		if !ok {
-			return
-		}
-		showError(openExternalURL(option.link))
-	})
-	openPayloadLink.Importance = widget.HighImportance
+		content.Refresh()
+	}
 
 	helpMarkdown := widget.NewRichTextFromMarkdown(payloadHelpMarkdown())
 	helpMarkdown.Wrapping = fyne.TextWrapWord
 	helpMarkdown.Hide()
-	showHelp := false
-	helpButton := widget.NewButton("Show help", nil)
+	helpButton := widget.NewButton("RCM help", nil)
 	helpButton.OnTapped = func() {
-		showHelp = !showHelp
-		if showHelp {
-			helpMarkdown.Show()
-			helpButton.SetText("Hide help")
-		} else {
+		if helpMarkdown.Visible() {
 			helpMarkdown.Hide()
-			helpButton.SetText("Show help")
+			helpButton.SetText("RCM help")
+		} else {
+			helpMarkdown.Show()
+			helpButton.SetText("Hide RCM help")
 		}
+		content.Refresh()
 	}
 
-	copyIn := func() {
-		chooseNativeFile("Choose payload", []nativeFileFilter{
-			extensionFilter("Payload binaries", ".bin"),
-		}, func(path string) {
-			if !strings.HasSuffix(strings.ToLower(path), ".bin") {
-				showError(fmt.Errorf("payload files must end in .bin"))
-				return
-			}
-			target := filepath.Join(state.PayloadDirectory, filepath.Base(path))
-			target = uniquePayloadTarget(target)
-			runAsync(nil, func() error {
-				input, err := os.ReadFile(path)
-				if err != nil {
-					return err
-				}
-				return os.WriteFile(target, input, 0o644)
-			}, reloadPaths)
-		})
-	}
-
-	top := container.NewVBox(
-		widget.NewRichTextFromMarkdown("Choose a payload to inject to a Switch in RCM mode."),
-		container.NewHBox(
-			widget.NewButton("Copy payload in", copyIn),
-			widget.NewButton("Open Payload Folder", func() {
-				showError(openPath(state.PayloadDirectory))
-			}),
-			layout.NewSpacer(),
-		),
-		widget.NewLabelWithStyle("Available Payloads", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
-	)
-
-	bottom := container.NewVBox(
-		widget.NewSeparator(),
-		container.NewHBox(
-			widget.NewLabel("Go download a payload:"),
-			payloadSelect,
-			openPayloadLink,
-			layout.NewSpacer(),
-		),
+	openFolder := widget.NewButton("Open payload folder", func() {
+		showError(openPath(state.PayloadDirectory))
+	})
+	payloadListPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		container.NewBorder(nil, nil, nil, container.NewHBox(listAdd, openFolder),
+			newSectionHeading("Available payloads")),
+		connection,
+		payloadListContent,
+	))
+	downloads := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		newSectionHeading("Downloads"),
+		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), payloadSelect, openPayloadLink),
 		downloadDetails,
+	))
+	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
+		payloadListPanel,
 		output,
-		widget.NewSeparator(),
-		container.NewHBox(helpButton, layout.NewSpacer()),
-		helpMarkdown,
+		downloads,
+		container.NewVBox(container.NewHBox(helpButton), helpMarkdown),
 	)
-
+	reloadPaths()
+	nxkitApp.Lifecycle().SetOnEnteredForeground(reloadPaths)
 	return &payloadInjectorTab{
-		content: container.NewBorder(top, bottom, nil, nil, payloadListPanel),
-		reload:  reloadPaths,
+		content:             content,
+		reload:              reloadPaths,
+		setConnectionStatus: connection.SetText,
 	}
 }
 
@@ -235,9 +242,21 @@ func (t *payloadInjectorTab) startWatching() {
 		return
 	}
 	t.reload()
-	t.watchStop = make(chan struct{})
-	go watchPayloadDirectory(t.watchStop, func() {
-		fyne.Do(t.reload)
+	t.setConnectionStatus("Checking for a Switch…")
+	stop := make(chan struct{})
+	t.watchStop = stop
+	update := func(f func()) {
+		fyne.Do(func() {
+			select {
+			case <-stop:
+			default:
+				f()
+			}
+		})
+	}
+	go watchPayloadDirectory(stop, func() { update(t.reload) })
+	go watchPayloadConnection(stop, func(status string) {
+		update(func() { t.setConnectionStatus(status) })
 	})
 }
 
@@ -291,7 +310,7 @@ func payloadDirectorySnapshot() (string, error) {
 
 	var snapshot strings.Builder
 	for _, file := range files {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), ".bin") {
+		if file.IsDir() || !isPayloadFile(file.Name()) {
 			continue
 		}
 		info, err := file.Info()
@@ -304,9 +323,9 @@ func payloadDirectorySnapshot() (string, error) {
 	return snapshot.String(), nil
 }
 
-func newPayloadListRow(payloadPath string, index int, output *payloadOutput) fyne.CanvasObject {
-	return newActionListRow(filepath.Base(payloadPath), index, theme.FileIcon(), "Inject", false, widget.HighImportance, func() {
-		basename := filepath.Base(payloadPath)
+func newPayloadListRow(payloadPath string, striped bool, output *payloadOutput) fyne.CanvasObject {
+	basename := filepath.Base(payloadPath)
+	action := widget.NewButton("Inject", func() {
 		output.Show()
 		output.SetText(fmt.Sprintf("Injecting %s...\n", basename))
 		runAsync(nil, func() error {
@@ -315,6 +334,13 @@ func newPayloadListRow(payloadPath string, index int, output *payloadOutput) fyn
 			output.SetText(output.Text + "Payload injection complete.\n")
 		})
 	})
+	row := newFileRowContent(basename, theme.FileIcon(), action)
+	if !striped {
+		return row
+	}
+	stripe := newPanelBackground(fileListStripeColor, "")
+	stripe.cornerRadius = fileRowRadius
+	return container.NewStack(stripe, row)
 }
 
 func payloadHelpMarkdown() string {
@@ -328,16 +354,37 @@ func payloadHelpMarkdown() string {
 	}
 }
 
-func uniquePayloadTarget(target string) string {
-	if _, err := os.Stat(target); os.IsNotExist(err) {
-		return target
+func isPayloadFile(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".bin")
+}
+
+func copyPayloadFile(path, directory string) error {
+	if !isPayloadFile(path) {
+		return fmt.Errorf("choose a .bin payload file")
 	}
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(directory, filepath.Base(path))
 	ext := filepath.Ext(target)
 	base := strings.TrimSuffix(target, ext)
-	for i := 1; ; i++ {
-		next := fmt.Sprintf("%s.copy_%d%s", base, i, ext)
-		if _, err := os.Stat(next); os.IsNotExist(err) {
-			return next
+	for i := 0; ; i++ {
+		if i > 0 {
+			target = fmt.Sprintf("%s.copy_%d%s", base, i, ext)
 		}
+		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, writeErr := file.Write(input)
+		if err := errors.Join(writeErr, file.Close()); err != nil {
+			_ = os.Remove(target)
+			return err
+		}
+		return nil
 	}
 }

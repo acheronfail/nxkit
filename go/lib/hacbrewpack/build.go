@@ -105,23 +105,9 @@ func BuildForwarderNSP(opt Options) error {
 		sdkVersion:    opt.SDKVersion,
 		keyGeneration: opt.KeyGeneration,
 	}
-	if ctx.opt.KeysPath == "" {
-		return fmt.Errorf("KeysPath is required")
-	}
-
-	keyset, err := keys.NewFromPath(ctx.opt.KeysPath)
+	keyset, keyAreaKey, err := opt.loadKeys()
 	if err != nil {
 		return err
-	}
-	if len(keyset.HeaderKey) != 32 {
-		return fmt.Errorf("header_key must be 32 bytes, got %d", len(keyset.HeaderKey))
-	}
-	keyAreaKey, err := keyset.GetKeyAreaKey(0, ctx.keyGeneration-1)
-	if err != nil {
-		return err
-	}
-	if len(keyAreaKey) != 16 {
-		return fmt.Errorf("key_area_key_application_%02x must be 16 bytes, got %d", ctx.keyGeneration-1, len(keyAreaKey))
 	}
 	ctx.header = keyset.HeaderKey
 	ctx.priv, err = parsePrivateKey(defaultPrivateKeyPEM)
@@ -171,6 +157,37 @@ func BuildForwarderNSP(opt Options) error {
 	entries = append(entries, pfs0.BuildEntry{Name: hex.EncodeToString(ctx.meta.ncaID[:]) + ".cnmt.nca", Path: filepath.Join(ctx.tmpDir, "nca", hex.EncodeToString(ctx.meta.ncaID[:])+".cnmt.nca")})
 	_, err = pfs0.Build(ctx.opt.OutPath, entries)
 	return err
+}
+
+// ValidateKeys checks whether the keys file can be used for this forwarder.
+func (opt Options) ValidateKeys() error {
+	_, _, err := opt.loadKeys()
+	return err
+}
+
+func (opt Options) loadKeys() (*keys.Keys, []byte, error) {
+	if opt.KeysPath == "" {
+		return nil, nil, fmt.Errorf("KeysPath is required")
+	}
+	keyset, err := keys.NewFromPath(opt.KeysPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(keyset.HeaderKey) != 32 {
+		return nil, nil, fmt.Errorf("header_key must be 32 bytes, got %d", len(keyset.HeaderKey))
+	}
+	index := opt.KeyGeneration - 1
+	if opt.KeyGeneration == 0 {
+		index = 0
+	}
+	keyAreaKey, err := keyset.GetKeyAreaKey(0, index)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(keyAreaKey) != 16 {
+		return nil, nil, fmt.Errorf("key_area_key_application_%02x must be 16 bytes, got %d", index, len(keyAreaKey))
+	}
+	return keyset, keyAreaKey, nil
 }
 
 func (opt *Options) setDefaults() error {

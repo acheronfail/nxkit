@@ -1,8 +1,10 @@
 package pfs0
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -49,8 +51,44 @@ func Build(outPath string, entries []BuildEntry) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer out.Close()
+	if _, err := writePackage(out, entries); err != nil {
+		return 0, errors.Join(err, out.Close())
+	}
+	pos, err := out.Seek(0, io.SeekCurrent)
+	return uint64(pos), errors.Join(err, out.Close())
+}
 
+// BuildNewContext writes a package without replacing an existing file.
+// A canceled or failed write removes the incomplete output.
+func BuildNewContext(ctx context.Context, outPath string, entries []BuildEntry) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	out, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+	if err != nil {
+		return 0, err
+	}
+	size, err := writePackage(packageWriter{ctx: ctx, out: out}, entries)
+	err = errors.Join(err, out.Close())
+	if err != nil {
+		_ = os.Remove(outPath)
+	}
+	return size, err
+}
+
+type packageWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (w packageWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.out.Write(p)
+}
+
+func writePackage(out io.Writer, entries []BuildEntry) (uint64, error) {
 	stringTableSize := uint32(0)
 	sizes := make([]uint64, len(entries))
 	for i, entry := range entries {
@@ -97,8 +135,7 @@ func Build(outPath string, entries []BuildEntry) (uint64, error) {
 		}
 	}
 
-	pos, err := out.Seek(0, io.SeekCurrent)
-	return uint64(pos), err
+	return uint64(len(header)+len(entryTable)+len(stringTable)) + dataOffset, nil
 }
 
 func CreateHashTable(pfs0Path, hashTablePath string, blockSize uint32) (hashTableSize uint64, pfs0Offset uint64, err error) {

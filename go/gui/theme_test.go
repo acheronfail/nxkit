@@ -41,14 +41,14 @@ func TestNXKitListPaletteHasReadableTextInLightAndDarkVariants(t *testing.T) {
 
 	for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
 		foreground := nxkit.Color(theme.ColorNameForeground, variant)
-		for _, name := range []nxkitListColorName{
-			nxkitListColorBackground,
-			nxkitListColorRowEven,
-			nxkitListColorRowOdd,
-			nxkitListColorDrag,
-			nxkitListColorDropTarget,
+		for _, name := range []fyne.ThemeColorName{
+			fileListSurfaceColor,
+			fileListStripeColor,
+			fileListHoverColor,
+			fileListDragColor,
+			fileListDropColor,
 		} {
-			if got := contrastRatio(foreground, nxkitListColorForVariant(name, variant)); got < 4.5 {
+			if got := contrastRatio(foreground, nxkit.Color(name, variant)); got < 4.5 {
 				t.Fatalf("contrast for %v on %v in variant %v = %.2f, want at least 4.5", theme.ColorNameForeground, name, variant, got)
 			}
 		}
@@ -60,10 +60,51 @@ func TestNXKitPrimaryForegroundHasReadableContrast(t *testing.T) {
 
 	for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
 		if got := contrastRatio(
+			nxkit.Color(theme.ColorNamePrimary, variant),
+			nxkit.Color(theme.ColorNameBackground, variant),
+		); got < 4.5 {
+			t.Fatalf("primary text contrast in variant %v = %.2f, want at least 4.5", variant, got)
+		}
+		if got := contrastRatio(
 			nxkit.Color(theme.ColorNameForegroundOnPrimary, variant),
 			nxkit.Color(theme.ColorNamePrimary, variant),
 		); got < 4.5 {
 			t.Fatalf("primary foreground contrast in variant %v = %.2f, want at least 4.5", variant, got)
+		}
+	}
+}
+
+func TestNXKitPanelsHaveVisibleBoundaries(t *testing.T) {
+	nxkit := newNXKitTheme()
+	for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
+		background := nxkit.Color(theme.ColorNameBackground, variant)
+		panel := nxkit.Color(panelSurfaceColor, variant)
+		selection := nxkit.Color(panelSelectionColor, variant)
+		separator := nxkit.Color(theme.ColorNameSeparator, variant)
+		accent := nxkit.Color(theme.ColorNamePrimary, variant)
+		text := nxkit.Color(theme.ColorNameForeground, variant)
+		for _, check := range []struct {
+			name      string
+			element   color.Color
+			surface   color.Color
+			threshold float64
+		}{
+			{"separator on background", separator, background, 3},
+			{"separator on panel", separator, panel, 3},
+			{"selection border on panel", accent, panel, 3},
+			{"selection border on selected tool", accent, selection, 3},
+			{"text on panel", text, panel, 4.5},
+			{"text on selected tool", text, selection, 4.5},
+			{"group heading on panel", nxkit.Color(sectionHeadingColor, variant), panel, 4.5},
+			{"version number on background", nxkit.Color(theme.ColorNameError, variant), background, 4.5},
+			{"input border on panel", nxkit.Color(theme.ColorNameInputBorder, variant), panel, 3},
+			{"input border on field", nxkit.Color(theme.ColorNameInputBorder, variant), nxkit.Color(theme.ColorNameInputBackground, variant), 3},
+			{"secondary button text", text, nxkit.Color(theme.ColorNameButton, variant), 4.5},
+			{"disabled button text", nxkit.Color(theme.ColorNameDisabled, variant), nxkit.Color(theme.ColorNameDisabledButton, variant), 3},
+		} {
+			if got := contrastRatio(check.element, check.surface); got < check.threshold {
+				t.Errorf("%s contrast in variant %v = %.2f, want at least %.1f", check.name, variant, got, check.threshold)
+			}
 		}
 	}
 }

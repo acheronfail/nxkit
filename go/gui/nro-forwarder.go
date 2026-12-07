@@ -1,9 +1,9 @@
 package gui
 
 import (
+	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"os"
@@ -23,13 +23,49 @@ import (
 const (
 	forwarderApplicationMode = "Application"
 	forwarderRetroArchMode   = "RetroArch ROM"
-	forwarderPreviewSize     = 260
+	forwarderPreviewSize     = 96
+	// The forwarder has fixed-size buffers for the launch path and arguments.
+	forwarderPathBytes = 512
+	forwarderArgsBytes = 2048
 )
 
+type forwarderTabDependencies struct {
+	chooseFile   func(string, []nativeFileFilter, func(string))
+	saveFile     func(string, string, []nativeFileFilter, func(string, error))
+	build        func(hacbrewpack.Options) error
+	updateUI     func(func())
+	openSettings func()
+	reveal       func(string) error
+}
+
+func defaultForwarderDependencies() forwarderTabDependencies {
+	return forwarderTabDependencies{
+		chooseFile: chooseNativeFile,
+		saveFile: func(title, name string, filters []nativeFileFilter, done func(string, error)) {
+			go func() {
+				path, _, err := nativeSaveFile(title, name, filters)
+				fyne.Do(func() { done(path, err) })
+			}()
+		},
+		build:    hacbrewpack.BuildForwarderNSP,
+		updateUI: fyne.Do,
+		reveal:   revealPath,
+	}
+}
+
+type forwarderTab struct {
+	content     fyne.CanvasObject
+	refreshKeys func()
+}
+
 func NroForwarderTab() fyne.CanvasObject {
-	selectedMode := forwarderApplicationMode
+	return newForwarderTab(defaultForwarderDependencies()).content
+}
+
+func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 	id := widget.NewEntry()
-	id.SetPlaceHolder("01..........0000")
+	id.TextStyle.Monospace = true
+	id.SetPlaceHolder("16 hexadecimal digits")
 	if generated, err := generateTitleID(); err == nil {
 		id.SetText(generated)
 	}
@@ -38,266 +74,339 @@ func NroForwarderTab() fyne.CanvasObject {
 	publisher := widget.NewEntry()
 	publisher.SetPlaceHolder("joel16")
 	nroPath := widget.NewEntry()
-	nroPath.SetPlaceHolder("/switch/NX-Shell.nro")
+	nroPath.TextStyle.Monospace = true
 	romPath := widget.NewEntry()
-	romPath.SetPlaceHolder("/roms/nes/Kirby's Adventure.zip")
-	imagePath := widget.NewEntry()
-	imagePath.Disable()
-
-	var chooseForwarderImage func()
-	emptyPreview := widget.NewLabelWithStyle("Please select an NRO file or\nan image", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
-	imagePreview := canvas.NewImageFromFile("")
-	imagePreview.FillMode = canvas.ImageFillContain
-	imagePreview.SetMinSize(fyne.NewSquareSize(forwarderPreviewSize))
-	imagePreview.Hide()
-	previewContent := newForwarderPreviewButton(container.NewStack(container.NewCenter(emptyPreview), imagePreview), func() {
-		if chooseForwarderImage != nil {
-			chooseForwarderImage()
-		}
-	})
-	preview := container.NewCenter(container.NewGridWrap(
-		fyne.NewSquareSize(forwarderPreviewSize),
-		newForwarderPreviewPanel(previewContent),
-	))
-
-	status := widget.NewMultiLineEntry()
-	status.Disable()
-	status.Hide()
-
-	romPathLabel := widget.NewLabel("ROM Path:")
+	romPath.TextStyle.Monospace = true
+	romPath.SetPlaceHolder("/roms/nes/game.zip")
+	romPathLabel := widget.NewLabel("ROM on SD card")
 	romPathLabel.Hide()
 	romPath.Hide()
 
-	var clearImage *widget.Button
-	var applicationMode *widget.Button
-	var retroArchMode *widget.Button
-	var imageCleanup func()
+	var localIcon image.Image
+	iconPreview := canvas.NewImageFromImage(nil)
+	iconPreview.FillMode = canvas.ImageFillContain
+	iconPreview.Hide()
+	iconPlaceholder := container.NewCenter(widget.NewIcon(theme.FileImageIcon()))
+	iconPreviewBox := container.NewGridWrap(fyne.NewSquareSize(forwarderPreviewSize),
+		container.NewStack(newPanelBorder(), iconPlaceholder, iconPreview))
+	iconSource := widget.NewLabel("Choose a local image or use the icon from an NRO file.")
+	iconSource.Wrapping = fyne.TextWrapWord
 
-	setMode := func(value string) {
-		selectedMode = value
-		if value == forwarderRetroArchMode {
-			title.SetPlaceHolder("Kirby's Adventure")
-			publisher.SetPlaceHolder("Nintendo")
-			nroPath.SetPlaceHolder("/retroarch/cores/nestopia_libretro_libnx.nro")
-			romPathLabel.Show()
-			romPath.Show()
-		} else {
-			title.SetPlaceHolder("NX Shell")
-			publisher.SetPlaceHolder("joel16")
-			nroPath.SetPlaceHolder("/switch/NX-Shell.nro")
-			romPathLabel.Hide()
-			romPath.Hide()
-		}
-		if applicationMode != nil && retroArchMode != nil {
-			applicationMode.Importance = widget.MediumImportance
-			retroArchMode.Importance = widget.MediumImportance
-			if value == forwarderRetroArchMode {
-				retroArchMode.Importance = widget.HighImportance
-			} else {
-				applicationMode.Importance = widget.HighImportance
-			}
-			applicationMode.Refresh()
-			retroArchMode.Refresh()
-		}
+	status := widget.NewLabel("")
+	status.Wrapping = fyne.TextWrapWord
+	status.Hide()
+	var body *fyne.Container
+	saving := false
+	setStatus := func(message string) {
+		status.SetText(message)
+		setToolVisible(status, message != "")
+		body.Refresh()
 	}
-	applicationMode = widget.NewButton(forwarderApplicationMode, func() {
-		setMode(forwarderApplicationMode)
+	var savedPath string
+	// Success keeps the output available even if opening its folder fails.
+	showOutput := widget.NewButtonWithIcon("Show output", theme.FolderOpenIcon(), func() {
+		if err := deps.reveal(savedPath); err != nil {
+			setStatus("Couldn’t show the NSP. " + err.Error())
+		}
 	})
-	retroArchMode = widget.NewButton(forwarderRetroArchMode, func() {
-		setMode(forwarderRetroArchMode)
-	})
-	modeSelector := container.NewGridWithColumns(2, applicationMode, retroArchMode)
+	showOutput.Hide()
 
-	clearForwarderImage := func() {
-		if imageCleanup != nil {
-			imageCleanup()
-			imageCleanup = nil
-		}
-		imagePath.SetText("")
-		imagePreview.File = ""
-		imagePreview.Hide()
-		emptyPreview.Show()
-		imagePreview.Refresh()
-		clearImage.Disable()
+	clearIcon := widget.NewButton("Clear icon", nil)
+	clearIcon.OnTapped = func() {
+		localIcon = nil
+		iconPreview.Image = nil
+		iconPreview.Hide()
+		iconPlaceholder.Show()
+		iconSource.TextStyle.Monospace = false
+		iconSource.SetText("Choose a local image or use the icon from an NRO file.")
+		clearIcon.Hide()
+		body.Refresh()
 	}
-
-	setForwarderImage := func(path string, cleanup func()) {
-		if imageCleanup != nil {
-			imageCleanup()
-		}
-		imageCleanup = cleanup
-		imagePath.SetText(path)
-		imagePreview.File = path
-		emptyPreview.Hide()
-		imagePreview.Show()
-		imagePreview.Refresh()
-		clearImage.Enable()
-	}
-
-	chooseForwarderImage = func() {
-		chooseNativeFile("Choose NRO or image", []nativeFileFilter{
-			extensionFilter("NRO files and images", ".nro", ".jpg", ".jpeg", ".png"),
-			extensionFilter("NRO files", ".nro"),
-			extensionFilter("Images", ".jpg", ".jpeg", ".png"),
+	clearIcon.Importance = widget.LowImportance
+	clearIcon.Hide()
+	chooseIcon := widget.NewButtonWithIcon("Choose icon…", theme.FileImageIcon(), func() {
+		deps.chooseFile("Choose a local image or NRO", []nativeFileFilter{
+			extensionFilter("Images and NRO files", ".jpg", ".jpeg", ".png", ".nro"),
 		}, func(path string) {
-			if strings.EqualFold(filepath.Ext(path), ".nro") {
-				iconPath, cleanup, err := extractNROIcon(path)
-				if err != nil {
-					showError(err)
-					return
-				}
-				setForwarderImage(iconPath, cleanup)
+			img, err := loadForwarderIcon(path)
+			if err != nil {
+				setStatus("Couldn’t use the selected icon. " + err.Error())
 				return
 			}
-			setForwarderImage(path, nil)
+			localIcon = img
+			iconPreview.Image = img
+			iconPreview.Show()
+			iconPreview.Refresh()
+			iconPlaceholder.Hide()
+			iconSource.TextStyle.Monospace = true
+			iconSource.SetText(filepath.Base(path))
+			clearIcon.Show()
+			setStatus("")
 		})
-	}
-	chooseImage := widget.NewButton("Choose image or NRO", chooseForwarderImage)
-	clearImage = widget.NewButton("Clear image", clearForwarderImage)
-	clearImage.Importance = widget.DangerImportance
-	clearImage.Disable()
+	})
+	iconControls := container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		iconSource, container.New(layout.NewCustomPaddedHBoxLayout(controlGap), chooseIcon, clearIcon),
+	)
+	iconForm := container.NewBorder(nil, nil, iconPreviewBox, nil, iconControls)
 
-	regenerate := widget.NewButton("Regenerate ID", func() {
+	regenerate := widget.NewButtonWithIcon("New ID", theme.ViewRefreshIcon(), func() {
 		generated, err := generateTitleID()
 		if err != nil {
-			showError(err)
+			setStatus("Couldn’t generate an app ID. " + err.Error())
 			return
 		}
 		id.SetText(generated)
 	})
-	regenerate.SetIcon(theme.ViewRefreshIcon())
 
-	build := func(outPath string) error {
-		if state.Keys == nil || state.KeysPath == "" {
-			return fmt.Errorf("prod.keys are required; configure them in Settings")
+	mode := forwarderApplicationMode
+	applicationSelection := newPanelBackground(panelSelectionColor, theme.ColorNamePrimary)
+	retroArchSelection := newPanelBackground(panelSelectionColor, theme.ColorNamePrimary)
+	setMode := func(value string) {
+		mode = value
+		retroArch := mode == forwarderRetroArchMode
+		setToolVisible(romPathLabel, retroArch)
+		setToolVisible(romPath, retroArch)
+		setToolVisible(applicationSelection, !retroArch)
+		setToolVisible(retroArchSelection, retroArch)
+		if retroArch {
+			nroPath.SetPlaceHolder("/retroarch/cores/core_libretro_libnx.nro")
+		} else {
+			nroPath.SetPlaceHolder("/switch/NX-Shell.nro")
 		}
-		if imagePath.Text == "" {
-			return fmt.Errorf("an NSP image is required")
+		if body != nil {
+			if !saving && !showOutput.Visible() {
+				setStatus("")
+			} else {
+				body.Refresh()
+			}
 		}
-		titleID, err := strconv.ParseUint(strings.TrimSpace(id.Text), 16, 64)
-		if err != nil {
-			return fmt.Errorf("invalid app id: %w", err)
-		}
-		iconPath, cleanup, err := prepareForwarderIcon(imagePath.Text)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
+	}
+	applicationMode := widget.NewButton(forwarderApplicationMode, func() { setMode(forwarderApplicationMode) })
+	applicationMode.Importance = widget.LowImportance
+	retroArchMode := widget.NewButton(forwarderRetroArchMode, func() { setMode(forwarderRetroArchMode) })
+	retroArchMode.Importance = widget.LowImportance
+	setMode(mode)
 
-		nro := "sdmc:" + cleanSwitchPath(nroPath.Text)
-		var argv []string
-		if selectedMode == forwarderRetroArchMode && strings.TrimSpace(romPath.Text) != "" {
-			argv = append(argv, "sdmc:"+cleanSwitchPath(romPath.Text))
+	generate := widget.NewButton("Generate NSP…", nil)
+	generate.Importance = widget.HighImportance
+	keysAvailable := func() bool { return state.Keys != nil && state.KeysPath != "" }
+	refreshGenerate := func() { setToolEnabled(generate, !saving && keysAvailable()) }
+	keyMessage := widget.NewLabel("Choose prod.keys in Settings to generate an NSP.")
+	keyMessage.Wrapping = fyne.TextWrapWord
+	keyControls := fyne.CanvasObject(keyMessage)
+	if deps.openSettings != nil {
+		openSettings := widget.NewButton("Open Settings", deps.openSettings)
+		openSettings.Importance = widget.HighImportance
+		keyControls = container.NewBorder(nil, nil, nil, container.NewCenter(openSettings), keyMessage)
+	}
+	keyHelp := newSectionPanel(keyControls)
+	refreshKeys := func() {
+		keyMessage.SetText("Choose prod.keys in Settings to generate an NSP.")
+		setToolVisible(keyHelp, !keysAvailable())
+		refreshGenerate()
+		if body != nil {
+			body.Refresh()
 		}
+	}
+	refreshKeys()
 
-		return hacbrewpack.BuildForwarderNSP(hacbrewpack.Options{
-			OutPath:         outPath,
+	invalid := func(field *widget.Entry, message string) {
+		setStatus(message)
+		if field != nil {
+			if c := fyne.CurrentApp().Driver().CanvasForObject(field); c != nil {
+				c.Focus(field)
+			}
+		}
+	}
+	validate := func() (hacbrewpack.Options, bool) {
+		opt := hacbrewpack.Options{
 			KeysPath:        state.KeysPath,
-			IconPath:        iconPath,
-			TitleID:         titleID,
 			TitleName:       strings.TrimSpace(title.Text),
 			TitlePublisher:  strings.TrimSpace(publisher.Text),
-			NROPath:         nro,
-			NROArgv:         argv,
 			NoPatchNACPLogo: true,
 			RandomPSS:       state.Options.RandomPSS,
-		})
+		}
+		if opt.KeysPath == "" || state.Keys == nil {
+			refreshKeys()
+			return opt, false
+		}
+		if err := opt.ValidateKeys(); err != nil {
+			keyMessage.SetText("Choose a prod.keys file that supports NSP forwarders.")
+			keyHelp.Show()
+			setStatus(err.Error())
+			return opt, false
+		}
+		refreshKeys()
+		hexID := strings.TrimSpace(id.Text)
+		titleID, err := strconv.ParseUint(hexID, 16, 64)
+		if len(hexID) != 16 || err != nil || titleID == 0 {
+			invalid(id, "Enter an app ID with 16 hexadecimal digits, or choose New ID.")
+			return opt, false
+		}
+		opt.TitleID = titleID
+		if opt.TitleName == "" {
+			invalid(title, "Enter an app title.")
+			return opt, false
+		}
+		if len(opt.TitleName) > 511 {
+			invalid(title, "Shorten the app title to 511 bytes or fewer.")
+			return opt, false
+		}
+		if opt.TitlePublisher == "" {
+			invalid(publisher, "Enter a publisher.")
+			return opt, false
+		}
+		if len(opt.TitlePublisher) > 255 {
+			invalid(publisher, "Shorten the publisher name to 255 bytes or fewer.")
+			return opt, false
+		}
+		opt.NROPath, err = forwarderSDPath(nroPath.Text)
+		if err != nil || !strings.EqualFold(filepath.Ext(opt.NROPath), ".nro") {
+			invalid(nroPath, "Enter the path to an .nro file on the Switch SD card.")
+			return opt, false
+		}
+		if len(opt.NROPath) >= forwarderPathBytes {
+			invalid(nroPath, "Shorten the path to the NRO on the Switch SD card.")
+			return opt, false
+		}
+		if mode == forwarderRetroArchMode {
+			rom, err := forwarderSDPath(romPath.Text)
+			if err != nil {
+				invalid(romPath, "Enter the path to the ROM on the Switch SD card.")
+				return opt, false
+			}
+			// The forwarder stores both paths separated by a space and ending in NUL.
+			if len(opt.NROPath)+len(rom)+2 > forwarderArgsBytes {
+				invalid(romPath, "Shorten the paths to the NRO and ROM on the Switch SD card.")
+				return opt, false
+			}
+			opt.NROArgv = []string{rom}
+		}
+		if localIcon == nil {
+			setStatus("Choose a home menu icon.")
+			if c := fyne.CurrentApp().Driver().CanvasForObject(chooseIcon); c != nil {
+				c.Focus(chooseIcon)
+			}
+			return opt, false
+		}
+		return opt, true
 	}
 
-	generate := widget.NewButton("Generate NSP", func() {
-		filename := strings.TrimSpace(title.Text)
-		if filename == "" {
-			filename = strings.TrimSpace(id.Text)
+	generate.OnTapped = func() {
+		setStatus("")
+		opt, ok := validate()
+		if !ok {
+			return
 		}
-		filename = strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(filename) + ".nsp"
-		saveNativeFile("Save NSP", filename, []nativeFileFilter{
-			extensionFilter("Nintendo Submission Package", ".nsp"),
-		}, func(outPath string) {
-			status.Show()
-			status.SetText("Generating NSP...\n")
-			runAsync(nil, func() error {
-				return build(outPath)
-			}, func() {
-				status.SetText(status.Text + "Generated: " + outPath + "\n")
-				sendAppNotification("NSP generated", filepath.Base(outPath))
-			})
+
+		icon := localIcon
+		filename := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_",
+			"?", "_", "\"", "_", "<", "_", ">", "_", "|", "_").Replace(opt.TitleName) + ".nsp"
+		if len(filename) > 255 {
+			filename = fmt.Sprintf("%016x.nsp", opt.TitleID)
+		}
+		saving = true
+		refreshGenerate()
+		finish := func() {
+			saving = false
+			refreshGenerate()
+		}
+		deps.saveFile("Save NSP", filename, []nativeFileFilter{
+			extensionFilter("NSP packages", ".nsp"),
+		}, func(outPath string, err error) {
+			switch {
+			case err != nil:
+				setStatus("Couldn’t choose a save location. " + err.Error())
+				finish()
+				return
+			case outPath == "":
+				finish()
+				return
+			}
+			showOutput.Hide()
+			setStatus("Generating " + filepath.Base(outPath) + "…")
+			opt.OutPath = outPath
+			go func() {
+				path, cleanup, err := writeForwarderIcon(icon)
+				if err == nil {
+					defer cleanup()
+					opt.IconPath = path
+					err = deps.build(opt)
+				}
+				deps.updateUI(func() {
+					finish()
+					if err != nil {
+						setStatus("Couldn’t generate the NSP. " + err.Error())
+						return
+					}
+					savedPath = outPath
+					showOutput.Show()
+					setStatus("Saved " + outPath)
+				})
+			}()
 		})
-	})
-	generate.Importance = widget.HighImportance
+	}
 
 	form := container.New(layout.NewFormLayout(),
-		widget.NewLabel("App ID:"), container.NewBorder(nil, nil, regenerate, nil, id),
-		widget.NewLabel("App Title:"), title,
-		widget.NewLabel("App Publisher:"), publisher,
-		widget.NewLabel("NRO Path:"), nroPath,
+		widget.NewLabel("App title"), title,
+		widget.NewLabel("Publisher"), publisher,
+		widget.NewLabel("NRO on SD card"), nroPath,
 		romPathLabel, romPath,
+		widget.NewLabel("App ID"), container.NewBorder(nil, nil, nil, regenerate, id),
 	)
-
-	setMode(selectedMode)
-
-	return container.NewVBox(
-		modeSelector,
-		container.NewCenter(container.NewVBox(
-			preview,
-			container.NewCenter(container.NewHBox(chooseImage, clearImage)),
-		)),
-		form,
-		generate,
-		status,
+	modeControls := container.New(layout.NewCustomPaddedHBoxLayout(controlGap),
+		container.NewStack(applicationSelection, applicationMode),
+		container.NewStack(retroArchSelection, retroArchMode),
 	)
+	details := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		newSectionHeading("Forwarder details"), modeControls, widget.NewSeparator(), form,
+	))
+	iconPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
+		newSectionHeading("Home menu icon"), iconForm,
+	))
+	body = container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
+		keyHelp, details, iconPanel, status,
+		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), generate, showOutput),
+	)
+	return forwarderTab{content: body, refreshKeys: refreshKeys}
 }
 
-func newForwarderPreviewPanel(content fyne.CanvasObject) fyne.CanvasObject {
-	background := canvas.NewRectangle(nxkitListColor(nxkitListColorBackground))
-	border := canvas.NewRectangle(color.NRGBA{A: 0})
-	border.StrokeColor = nxkitListColor(nxkitListColorBorder)
-	border.StrokeWidth = 1
-	return container.NewMax(background, content, border)
-}
-
-type forwarderPreviewButton struct {
-	widget.BaseWidget
-	content fyne.CanvasObject
-	tapped  func()
-}
-
-func newForwarderPreviewButton(content fyne.CanvasObject, tapped func()) *forwarderPreviewButton {
-	button := &forwarderPreviewButton{
-		content: content,
-		tapped:  tapped,
+func forwarderSDPath(value string) (string, error) {
+	path := cleanSwitchPath(value)
+	if path == "" || path == "/" || strings.HasSuffix(path, "/") || strings.ContainsAny(path, "\\:\x00\r\n") {
+		return "", errors.New("choose a file path on the Switch SD card")
 	}
-	button.ExtendBaseWidget(button)
-	return button
+	return "sdmc:" + path, nil
 }
 
-func (b *forwarderPreviewButton) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(b.content)
-}
-
-func (b *forwarderPreviewButton) Tapped(*fyne.PointEvent) {
-	if b.tapped != nil {
-		b.tapped()
+func loadForwarderIcon(path string) (image.Image, error) {
+	if strings.EqualFold(filepath.Ext(path), ".nro") {
+		extracted, cleanup, err := extractNROIcon(path)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		path = extracted
 	}
-}
-
-func prepareForwarderIcon(path string) (string, func(), error) {
-	input, err := os.Open(path)
+	file, err := os.Open(path)
 	if err != nil {
-		return "", func() {}, err
+		return nil, err
 	}
-	defer input.Close()
-	img, _, err := image.Decode(input)
-	if err != nil {
-		return "", func() {}, err
-	}
+	defer file.Close()
+	img, _, err := image.Decode(file)
+	return img, err
+}
+
+func writeForwarderIcon(img image.Image) (string, func(), error) {
 	tmp, err := os.CreateTemp("", "nxkit-icon-*.jpg")
 	if err != nil {
-		return "", func() {}, err
+		return "", nil, err
 	}
-	defer tmp.Close()
-	if err := jpeg.Encode(tmp, img, &jpeg.Options{Quality: 90}); err != nil {
-		os.Remove(tmp.Name())
-		return "", func() {}, err
+	cleanup := func() { _ = os.Remove(tmp.Name()) }
+	writeErr := jpeg.Encode(tmp, img, &jpeg.Options{Quality: 90})
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		cleanup()
+		return "", nil, err
 	}
-	return tmp.Name(), func() { _ = os.Remove(tmp.Name()) }, nil
+	return tmp.Name(), cleanup, nil
 }

@@ -2,11 +2,42 @@ package tools
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestMergeKeepsSplitSetsSeparate(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"first.bin.00": "first ",
+		"first.bin.01": "file",
+		"other.bin.00": "second file",
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := filepath.Join(dir, "first.bin.00")
+	out, err := Merge(first, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "first file" {
+		t.Fatalf("merged file = %q, error = %v", data, err)
+	}
+	if _, err := Merge(first, true); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("merging into existing output = %v, want file exists", err)
+	}
+	for name, want := range files {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != want {
+			t.Fatalf("original %s = %q, error = %v", name, data, err)
+		}
+	}
+}
 
 func TestMerge(t *testing.T) {
 	t.Run("copy", func(t *testing.T) {

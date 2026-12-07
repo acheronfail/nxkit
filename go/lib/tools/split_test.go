@@ -2,6 +2,8 @@ package tools
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -392,7 +394,7 @@ func TestSplit(t *testing.T) {
 	})
 }
 
-func TestSplitAsArchiveAttemptsToSetArchiveBit(t *testing.T) {
+func TestSplitAsArchiveReportsArchiveBitFailure(t *testing.T) {
 	dir := createTempDir(t)
 	filePath := filepath.Join(dir, "file.nsp")
 	if err := os.WriteFile(filePath, sequentialBuffer(100, 0), 0644); err != nil {
@@ -404,16 +406,43 @@ func TestSplitAsArchiveAttemptsToSetArchiveBit(t *testing.T) {
 		setArchiveBit = originalSetArchiveBit
 	})
 	var archivePath string
+	archiveBitError := errors.New("archive bit unsupported")
 	setArchiveBit = func(path string) error {
 		archivePath = path
-		return nil
+		return archiveBitError
 	}
 
-	outputPath, err := Split(filePath, true, false, 30)
+	result, err := SplitWithResultContext(context.Background(), filePath, true, false, 30, nil)
 	if err != nil {
 		t.Fatalf("Split failed: %v", err)
 	}
-	if archivePath != outputPath {
-		t.Fatalf("archive bit path = %q, want %q", archivePath, outputPath)
+	if archivePath != filepath.Dir(result.FirstPart) {
+		t.Fatalf("archive bit path = %q, want %q", archivePath, filepath.Dir(result.FirstPart))
+	}
+	if !errors.Is(result.ArchiveBitError, archiveBitError) {
+		t.Fatalf("archive bit error = %v, want %v", result.ArchiveBitError, archiveBitError)
+	}
+	if _, err := os.Stat(result.FirstPart); err != nil {
+		t.Fatalf("first part missing after archive bit error: %v", err)
+	}
+}
+
+func TestSplitProtectsExistingParts(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "backup.bin")
+	existing := source + ".01"
+	files := map[string]string{source: "original file", existing: "existing part"}
+	for name, data := range files {
+		if err := os.WriteFile(name, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Split(source, false, true, 4); err == nil {
+		t.Fatal("split accepted an existing part")
+	}
+	for name, want := range files {
+		if data, err := os.ReadFile(name); err != nil || string(data) != want {
+			t.Fatalf("file %s = %q, error = %v", name, data, err)
+		}
 	}
 }

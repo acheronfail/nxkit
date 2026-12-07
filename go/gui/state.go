@@ -26,6 +26,7 @@ type appState struct {
 	ProdKeysSearchPaths []string
 	KeysPath            string
 	Keys                *keys.Keys
+	keysDetected        bool
 	ShowAdvanced        bool
 	advancedListeners   []func(bool)
 }
@@ -88,12 +89,14 @@ func uniqueStrings(values []string) []string {
 	return out
 }
 
-func (s *appState) LoadDefaultKeys() {
+func (s *appState) LoadDefaultKeys() bool {
 	for _, path := range s.ProdKeysSearchPaths {
 		if err := s.SetKeysPath(path); err == nil {
-			return
+			s.keysDetected = true
+			return true
 		}
 	}
+	return false
 }
 
 func (s *appState) SetKeysPath(path string) error {
@@ -103,12 +106,14 @@ func (s *appState) SetKeysPath(path string) error {
 	}
 	s.KeysPath = path
 	s.Keys = parsed
+	s.keysDetected = false
 	return nil
 }
 
 func (s *appState) ClearKeys() {
 	s.KeysPath = ""
 	s.Keys = nil
+	s.keysDetected = false
 }
 
 func (s *appState) SetShowAdvanced(show bool) {

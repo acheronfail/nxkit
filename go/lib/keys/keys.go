@@ -98,6 +98,7 @@ func NewFromPath(path string) (*Keys, error) {
 
 func mapToKeys(m map[string][]byte) (*Keys, error) {
 	keys := &Keys{}
+	found := false
 	v := reflect.ValueOf(keys).Elem()
 	t := v.Type()
 
@@ -110,6 +111,7 @@ func mapToKeys(m map[string][]byte) (*Keys, error) {
 		if name != "" {
 			if val, ok := m[name]; ok {
 				v.Field(i).SetBytes(val)
+				found = found || len(val) > 0
 			}
 		} else if prefix != "" {
 			indexedValues := make(map[int][]byte)
@@ -126,6 +128,7 @@ func mapToKeys(m map[string][]byte) (*Keys, error) {
 					maxIndex = int(index)
 				}
 				indexedValues[int(index)] = m[key]
+				found = found || len(m[key]) > 0
 			}
 			values := make([][]byte, maxIndex+1)
 			for index, value := range indexedValues {
@@ -137,6 +140,9 @@ func mapToKeys(m map[string][]byte) (*Keys, error) {
 		}
 	}
 
+	if !found {
+		return nil, fmt.Errorf("file contains no recognized keys")
+	}
 	return keys, nil
 }
 
