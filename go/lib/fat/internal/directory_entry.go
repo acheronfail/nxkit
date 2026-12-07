@@ -308,13 +308,18 @@ func (fs *FileSystem) getAvailableDirectoryEntry(
 			return 0, nil, fmt.Errorf("no available space for creating root directory entry")
 		}
 
-		// expand the current directory's cluster chain since we're out of space
+		clusters, err := fs.getClusterChain(*parentDirCluster)
+		if err != nil {
+			return 0, nil, err
+		}
+
 		extraCluster, err := fs.allocateClusterChain(int64(nRequired * FatDirectoryEntrySize))
 		if err != nil {
 			return 0, nil, err
 		}
 
-		err = fs.writeClusterToFats(*parentDirCluster, extraCluster)
+		// Append to the tail so the existing directory clusters stay linked.
+		err = fs.writeClusterToFats(clusters[len(clusters)-1], extraCluster)
 		if err != nil {
 			return 0, nil, err
 		}

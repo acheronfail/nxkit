@@ -17,6 +17,7 @@ import (
 	"github.com/acheronfail/nxkit/lib/fat/testdata"
 	"github.com/acheronfail/nxkit/lib/utils"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func GetFatDiskFs(t *testing.T) fat.FileSystem {
@@ -107,6 +108,41 @@ func TestWriteWithBackendOffset(t *testing.T) {
 	assert.True(t, slices.ContainsFunc(entries, func(entry fat.DirectoryEntry) bool {
 		return entry.LongName() == "offset-dir" && entry.IsDir()
 	}))
+}
+
+func TestDirectoryKeepsEntriesAfterSecondExpansion(t *testing.T) {
+	image, err := os.ReadFile(testdata.GetFatDiskImagePath())
+	require.NoError(t, err)
+	diskPath := filepath.Join(t.TempDir(), "directory-growth.img")
+	require.NoError(t, os.WriteFile(diskPath, image, 0o600))
+
+	backend, err := file.OpenFromPath(diskPath, false)
+	require.NoError(t, err)
+	fs := getFatFsAtOffset(t, backend, 0)
+	defer fs.Close()
+
+	const directory = "/write/EXPAND"
+	const entrySize = 32
+	require.NoError(t, fs.Mkdir(directory))
+	entriesPerCluster := int(fs.Info()["bytesPerCluster"].(int64)) / entrySize
+	// Fill two clusters, including the dot entries, then force a third cluster.
+	want := []string{".", ".."}
+	for i := range 2*entriesPerCluster - len(want) + 1 {
+		name := fmt.Sprintf("F%07d.TXT", i)
+		created, err := fs.OpenFile(directory+"/"+name, os.O_CREATE|os.O_RDWR)
+		require.NoError(t, err)
+		require.NoError(t, created.Close())
+		want = append(want, name)
+	}
+	require.NoError(t, fs.Close())
+
+	backend, err = file.OpenFromPath(diskPath, true)
+	require.NoError(t, err)
+	reopened := getFatFsAtOffset(t, backend, 0)
+	defer reopened.Close()
+	entries, err := reopened.ReadDir(directory)
+	require.NoError(t, err)
+	require.Equal(t, want, utils.MapSlice(entries, func(entry fat.DirectoryEntry) string { return entry.LongName() }))
 }
 
 func TestReadDir(t *testing.T) {
