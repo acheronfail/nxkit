@@ -3,7 +3,6 @@ package gui
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -123,14 +122,19 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Exporting saves"
 		case "save-restore":
 			phase = "Restoring saves"
+		case "delete":
+			phase = "Deleting title…"
 		}
 		return phase, toolRunning, widget.MediumImportance
 	case "complete":
 		return "Complete", toolComplete, widget.SuccessImportance
 	case "canceled":
-		return "Canceled", toolCanceled, widget.MediumImportance
+		return "Canceled", toolCanceled, widget.WarningImportance
 	case "partial":
-		return "Completed with a warning", toolFailed, widget.WarningImportance
+		if job.Action == "save-restore" {
+			return "Incomplete", toolWarning, widget.WarningImportance
+		}
+		return "Completed with warning", toolWarning, widget.WarningImportance
 	case "failed":
 		return "Failed", toolFailed, widget.DangerImportance
 	}
@@ -159,8 +163,6 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 	currentFile := newPathLabel(missingProgress)
 	overall := newSwitchProgressMeter("Package content")
 	file := newSwitchProgressMeter(meterHeading, currentFile)
-	result := toolText("")
-	result.Hide()
 
 	metrics := container.NewGridWithColumns(2)
 	addMetric := func(name string) (*widget.Label, *widget.Label) {
@@ -190,52 +192,34 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 	meters.Add(file.view)
 	panel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(4),
 		switchFieldAction(container.NewVBox(newSectionHeading(heading), jobName), container.NewCenter(cancel)),
-		phaseLabel, meters, widget.NewSeparator(), metrics, result,
+		phaseLabel, meters, widget.NewSeparator(), metrics,
 	))
-	panel.Hide()
-	var shownJob uint64
-
-	t.render = append(t.render, func(s switchlink.Snapshot) {
+	matches := func(action string) bool {
+		if fileCopy {
+			return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "update"
+		}
+		return action == "install"
+	}
+	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job
-		isFolder := job.Action == "copy-folder"
-		isCopy := isFolder || job.Action == "copy" || job.Action == "copy-replace" || job.Action == "update"
-		visible := job.ID != 0 && (fileCopy && isCopy || !fileCopy && job.Action == "install")
-		wasVisible := panel.Visible()
-		if !visible {
-			if wasVisible {
-				shownJob = 0
-				overall.update(0, 0, "", false)
-				file.update(0, 0, "", false)
-				panel.Hide()
-				pane.job = nil
-				if pane.onActivity != nil {
-					pane.onActivity()
-				}
-			}
+		if job.ID == 0 {
+			overall.update(0, 0, "", false)
+			file.update(0, 0, "", false)
 			return
 		}
 
-		active := job.Active()
 		finishing := job.Phase == "import-ticket" || job.Phase == "commit" ||
 			job.Phase == "save-file" || job.Phase == "save-folder" || job.Phase == "update-companion"
-		setToolEnabled(cancel, s.Connected && active && !job.Canceling && !finishing)
-		message, phase, importance := switchJobState(job, s.Connected)
+		setToolEnabled(cancel, s.Connected && !job.Canceling && !finishing)
+		message, _, importance := switchJobState(job, s.Connected)
 		setLabel(jobName, job.Name)
 		if phaseLabel.Importance != importance || phaseLabel.Text != message {
 			phaseLabel.Importance = importance
 			phaseLabel.SetText(message)
 		}
-		next := fileToolJob{phase: phase, inputName: job.Name, progress: message}
-		if pane.job == nil || pane.job.phase != phase || pane.job.inputName != job.Name || pane.job.progress != message {
-			pane.job = &next
-			if pane.onActivity != nil {
-				pane.onActivity()
-			}
-		}
-
 		progress := job.Progress
 		name := progress.Item
-		if isCopy && name == "" {
+		if fileCopy && name == "" {
 			name = job.Name
 		}
 		if name == "" {
@@ -246,14 +230,11 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		if progress.FilesTotal > 0 {
 			counts = fmt.Sprintf(" · %d / %d files", progress.FilesDone, progress.FilesTotal)
 		}
-		waiting := active && s.Connected && !job.Canceling
+		waiting := s.Connected && !job.Canceling
 		if !fileCopy {
 			overall.update(progress.ContentDone, progress.ContentTotal, counts, waiting && job.Total == 0)
 		}
 		written, total := job.Written, job.Total
-		if isCopy && (job.State == "complete" || job.State == "partial") {
-			written, total = job.SourceSize, job.SourceSize
-		}
 		file.update(written, total, "", fileCopy && waiting && !finishing)
 
 		timeText, etaText := missingProgress, missingProgress
@@ -268,7 +249,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 			}
 		}
 		if waiting && !finishing {
-			measured := isCopy && progress.Reported && progress.Elapsed > 0
+			measured := fileCopy && progress.Reported && progress.Elapsed > 0
 			receiveRateText = progressRate(progress.ReceiveRate, measured)
 			if total > written {
 				workText = progressRate(progress.Rate, measured)
@@ -277,11 +258,11 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 				}
 			}
 		}
-		if job.SourceSize > 0 || (isCopy && progress.Reported) {
+		if job.SourceSize > 0 || (fileCopy && progress.Reported) {
 			sourceText = progressBytes(job.SourceSize)
 		}
 		freeLabel := "SD free"
-		if !isCopy && job.Target == "nand" {
+		if !fileCopy && job.Target == "nand" {
 			freeLabel = "NAND free"
 		}
 		setLabel(storage, freeLabel)
@@ -293,32 +274,5 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		setLabel(source, sourceText)
 		setLabel(free, freeText)
 		setLabel(capacity, capacityText)
-
-		detail := ""
-		if !active {
-			detail = job.Message
-			if !isCopy && job.Diagnostic != "" {
-				counts, _, _ := strings.Cut(job.Diagnostic, " | ")
-				detail = strings.TrimSpace(detail + "\n" + counts)
-			}
-		}
-		layoutChanged := !wasVisible || result.Text != detail
-		setLabel(result, detail)
-		if result.Visible() != (detail != "") {
-			setToolVisible(result, detail != "")
-		}
-		if !wasVisible {
-			panel.Show()
-		}
-		if layoutChanged && pane.onLayout != nil {
-			pane.onLayout()
-		}
-		if shownJob != job.ID {
-			shownJob = job.ID
-			if pane.showFeedback != nil {
-				pane.showFeedback()
-			}
-		}
 	})
-	return panel
 }

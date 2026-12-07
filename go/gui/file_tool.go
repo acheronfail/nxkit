@@ -20,6 +20,7 @@ import (
 type fileToolResult struct {
 	path    string
 	message string
+	warning bool
 }
 
 type fileToolPhase uint8
@@ -30,6 +31,7 @@ const (
 	toolComplete
 	toolCanceled
 	toolFailed
+	toolWarning
 )
 
 type fileToolJob struct {
@@ -56,6 +58,8 @@ func (job *fileToolJob) activityStatus() string {
 		return "Canceled"
 	case toolFailed:
 		return "Failed"
+	case toolWarning:
+		return job.progress
 	}
 	return ""
 }
@@ -102,7 +106,6 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	folder := newPathLabel("")
 	folderLabel := widget.NewLabel("Save in")
 	status := toolHeading("")
-	status.Hide()
 	message := toolText("")
 	message.Hide()
 	setMessage := func(text string) {
@@ -122,7 +125,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	busy.Hide()
 	progressArea := container.New(toolProgressLayout{}, progress, busy)
 	progressArea.Hide()
-	feedback := container.New(layout.NewCustomPaddedVBoxLayout(4), status, progressArea, message)
+	feedback := container.New(layout.NewCustomPaddedVBoxLayout(4), status, progressArea)
 
 	keepLabel := "Keep original file"
 	if tool.mergeFolder {
@@ -142,6 +145,9 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	run.Importance = widget.HighImportance
 	reveal := widget.NewButtonWithIcon("Show output", theme.FolderOpenIcon(), nil)
 	reveal.Importance = widget.HighImportance
+	dismiss := widget.NewButton("Dismiss", nil)
+	resultActions := container.NewHBox(reveal)
+	resultCard, showResult := newToolResultCard(dismiss, resultActions)
 	stop := widget.NewButton("Cancel", nil)
 	clear := widget.NewButton("Clear", nil)
 	clear.Importance = widget.LowImportance
@@ -162,7 +168,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		details.Add(toolText(tool.outputNote))
 	}
 	options := container.NewVBox(widget.NewSeparator(), controls, originals)
-	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, reveal, clear)
+	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, clear)
 	dropHint := toolHeading(source.dropHint)
 	chooseText := "Choose " + source.label + "…"
 	changeText := "Choose another " + source.label + "…"
@@ -178,6 +184,9 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		keysHelp = container.NewBorder(nil, nil, nil, openSettings, keyMessage)
 	}
 	currentlyHasKeys := func() bool { return state != nil && state.Keys != nil }
+	hasOutput := func() bool {
+		return pane.job != nil && (pane.job.phase == toolComplete || pane.job.phase == toolWarning)
+	}
 	needsNewInput := func() bool {
 		job := pane.job
 		return job != nil && job.inPlace && (job.phase == toolFailed || job.phase == toolCanceled)
@@ -185,11 +194,12 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	pane.refresh = func() {
 		job := pane.job
 		running := job.running()
-		completed := job != nil && job.phase == toolComplete
+		completed := hasOutput()
 		hasSelection := inputPath != ""
 		missingKeys := hasSelection && tool.needsKeys && !currentlyHasKeys()
-		formEditable := !running && !completed && !needsNewInput()
-		showOriginals := !completed && !needsNewInput() && tool.inPlace != "" && !keep.Checked
+		canRetry := !completed && !needsNewInput()
+		formEditable := !running && canRetry
+		showOriginals := canRetry && tool.inPlace != "" && !keep.Checked
 		showControls := formEditable && (tool.archive || tool.inPlace != "")
 		setToolVisible(originals, showOriginals)
 		setToolVisible(controls, showControls)
@@ -199,12 +209,13 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		setToolVisible(picker, canChoose)
 		setToolVisible(dropHint, !hasSelection)
 		setToolVisible(details, hasSelection)
-		setToolVisible(actions, hasSelection)
-		setToolVisible(feedback, status.Visible() || progressArea.Visible() || message.Visible())
+		setToolVisible(actions, hasSelection && canRetry)
+		setToolVisible(feedback, running)
 		setToolVisible(run, formEditable)
-		setToolVisible(clear, !running)
+		setToolVisible(clear, formEditable)
 		setToolVisible(stop, running)
 		setToolVisible(reveal, completed)
+		setToolVisible(resultActions, completed)
 		folderText := "Save in"
 		if completed {
 			folderText = "Saved in"
@@ -221,11 +232,6 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 			choose.Importance = chooseImportance
 			choose.Refresh()
 		}
-		clearText := "Clear"
-		if job != nil && !running {
-			clearText = "Start over"
-		}
-		clear.SetText(clearText)
 		setToolEnabled(choose, canChoose)
 		if chooseFolder != nil {
 			setToolEnabled(chooseFolder, canChoose)
@@ -258,7 +264,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	reset := func() {
 		inputPath, outputPath, outputDirectory, inputName = "", "", "", ""
 		pane.job = nil
-		status.Hide()
+		resultCard.Hide()
 		setMessage("")
 		keep.SetChecked(true)
 		archive.SetChecked(false)
@@ -276,7 +282,6 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 			outputPath = filepath.Join(outputDirectory, filepath.Base(outputPath))
 		}
 		showOutput()
-		status.Hide()
 		setMessage(toolOutputIssue(outputPath, archive.Checked))
 		pane.refresh()
 	}
@@ -323,7 +328,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		changeDestination.OnTapped = func() {
 			selected := inputPath
 			deps.chooseFolder("Choose an output folder", func(directory string) {
-				if directory != "" && inputPath == selected && !pane.job.running() && (pane.job == nil || pane.job.phase != toolComplete) {
+				if directory != "" && inputPath == selected && !pane.job.running() && !hasOutput() && !needsNewInput() {
 					outputDirectory = directory
 					updateOutput()
 				}
@@ -331,8 +336,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		}
 	}
 	archive.OnChanged = func(bool) {
-		if inputPath != "" && !pane.job.running() {
-			pane.job = nil
+		if inputPath != "" && !pane.job.running() && !hasOutput() && !needsNewInput() {
 			updateOutput()
 		}
 	}
@@ -342,12 +346,27 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		pane.refresh()
 		restoreToolFocus(clear, choose)
 	}
+	dismiss.OnTapped = func() {
+		if hasOutput() || needsNewInput() {
+			reset()
+		} else {
+			pane.job = nil
+			resultCard.Hide()
+		}
+		pane.refresh()
+		next := choose
+		if run.Visible() && !run.Disabled() {
+			next = run
+		}
+		restoreToolFocus(dismiss, next)
+	}
 	stop.OnTapped = func() {
 		job := pane.job
 		if job == nil || job.phase != toolRunning {
 			return
 		}
 		job.phase = toolCanceling
+		status.Importance = widget.WarningImportance
 		status.SetText("Canceling…")
 		job.cancel()
 		pane.refresh()
@@ -360,8 +379,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	}
 
 	run.OnTapped = func() {
-		if pane.job.running() || inputPath == "" || outputPath == "" ||
-			(pane.job != nil && pane.job.phase == toolComplete) || needsNewInput() {
+		if pane.job.running() || inputPath == "" || outputPath == "" || hasOutput() || needsNewInput() {
 			return
 		}
 		var keyset *keys.Keys
@@ -381,16 +399,17 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 			return
 		}
 		start := func() {
-			if pane.job.running() || inputPath != selectedInput || outputPath != expectedOutput ||
+			if pane.job.running() || hasOutput() || needsNewInput() || inputPath != selectedInput || outputPath != expectedOutput ||
 				archive.Checked != asArchive || !keep.Checked != inPlace {
 				return
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			job := &fileToolJob{phase: toolRunning, inputName: inputName, progress: "Starting…", inPlace: inPlace, cancel: cancel}
 			pane.job = job
+			resultCard.Hide()
 			setMessage("")
+			status.Importance = widget.MediumImportance
 			status.SetText(tool.runningText + "…")
-			status.Show()
 			progressArea.Show()
 			busy.Show()
 			pane.refresh()
@@ -428,35 +447,46 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 					})
 				})
 				deps.updateUI(func() {
+					if pane.job != job {
+						return
+					}
 					busy.Hide()
 					progress.Hide()
 					progressArea.Hide()
 					setMessage("")
+					var heading, detail string
 					switch {
 					case err == nil:
 						job.phase = toolComplete
 						outputPath = result.path
 						showOutput()
-						status.SetText(tool.successText)
-						setMessage(result.message)
+						heading, detail = tool.successText, result.message
+						if result.warning {
+							job.phase = toolWarning
+							job.progress = "Completed with warning"
+							heading += " with warning"
+						}
 					case errors.Is(err, context.Canceled):
 						job.phase = toolCanceled
-						status.SetText("Canceled")
+						heading = "Canceled"
 					default:
 						job.phase = toolFailed
-						status.SetText(tool.failureText)
-						setMessage(err.Error())
+						heading, detail = tool.failureText, err.Error()
 					}
 					if needsNewInput() {
 						warning := "Check your files before continuing. The original may have changed and the output may be incomplete."
-						if message.Text != "" {
-							warning = message.Text + "\n" + warning
+						if detail != "" {
+							warning += "\n" + detail
 						}
-						setMessage(warning)
+						detail = warning
 					}
+					showResult(job.phase, heading, job.inputName, detail)
 					pane.refresh()
+					if pane.showFeedback != nil {
+						pane.showFeedback()
+					}
 					next := run
-					if job.phase == toolComplete {
+					if hasOutput() {
 						next = reveal
 					} else if needsNewInput() {
 						next = choose
@@ -482,8 +512,8 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 
 	inputContent := container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, picker, keysHelp)
 	inputPanel := newSectionPanel(inputContent)
-	formOrder = []fyne.CanvasObject{inputPanel, options, feedback, actions}
-	feedbackOrder = []fyne.CanvasObject{feedback, actions, inputPanel, options}
+	formOrder = []fyne.CanvasObject{resultCard, inputPanel, options, message, actions}
+	feedbackOrder = []fyne.CanvasObject{resultCard, feedback, message, actions, inputPanel, options}
 	body = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), formOrder...)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = func(text string) {

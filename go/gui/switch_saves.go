@@ -242,7 +242,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		exportFeedback, widget.NewSeparator(), switchWorkflowFooter(export))
 	restorePanel := switchControlPanel(newSectionHeading("Restore saves"), switchPickerRow(chooseBackup, fileName),
 		fileSummary, targetRow, restoreFeedback, widget.NewSeparator(), switchWorkflowFooter(restore))
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), t.saveJobFeedback(pane), exportPanel, restorePanel)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.saveJobFeedback(pane), t.connection(deps, pane), exportPanel, restorePanel)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setRestoreFeedback
 	pane.refresh = t.update
@@ -370,58 +370,35 @@ func (t *switchTools) saveJobFeedback(pane *fileToolPane) fyne.CanvasObject {
 	meter := newSwitchProgressMeter("Backup data")
 	result := toolText("")
 	panel := switchControlPanel(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view, result)
-	panel.Hide()
-	var shownJob uint64
-	t.render = append(t.render, func(s switchlink.Snapshot) {
+	matches := func(action string) bool { return action == "save-export" || action == "save-restore" }
+	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job
-		visible := job.Action == "save-export" || job.Action == "save-restore"
-		layoutChanged := saveVisibility(panel, visible)
-		if visible {
-			label, phase, importance := switchJobState(job, s.Connected)
-			if heading.Importance != importance {
-				heading.Importance = importance
-				heading.Refresh()
-			}
-			setLabel(heading, label)
-			setLabel(name, job.Name)
-			setToolEnabled(cancel, job.Active() && s.Connected && !job.Canceling)
-			suffix := ""
-			if job.Progress.FilesTotal != 0 {
-				suffix = fmt.Sprintf(" · %d / %d saves", job.Progress.FilesDone, job.Progress.FilesTotal)
-			}
-			meter.update(job.Written, job.Total, suffix, job.Active() && s.Connected && !job.Canceling)
-			message := job.Message
-			if job.Active() && job.Total == 0 && job.Written > 0 {
-				message = progressBytes(job.Written) + " processed" + suffix
-			}
-			layoutChanged = result.Text != message || layoutChanged
-			setLabel(result, message)
-			layoutChanged = saveVisibility(result, message != "") || layoutChanged
-			next := fileToolJob{phase: phase, inputName: job.Name, progress: label}
-			if pane.job == nil || pane.job.phase != phase || pane.job.inputName != job.Name || pane.job.progress != label {
-				pane.job = &next
-				if pane.onActivity != nil {
-					pane.onActivity()
-				}
-			}
-		} else if pane.job != nil {
-			pane.job = nil
+		if job.ID == 0 {
 			meter.update(0, 0, "", false)
-			if pane.onActivity != nil {
-				pane.onActivity()
-			}
+			return
 		}
+		label, _, importance := switchJobState(job, s.Connected)
+		if heading.Importance != importance {
+			heading.Importance = importance
+			heading.Refresh()
+		}
+		setLabel(heading, label)
+		setLabel(name, job.Name)
+		setToolEnabled(cancel, s.Connected && !job.Canceling)
+		suffix := ""
+		if job.Progress.FilesTotal != 0 {
+			suffix = fmt.Sprintf(" · %d / %d saves", job.Progress.FilesDone, job.Progress.FilesTotal)
+		}
+		meter.update(job.Written, job.Total, suffix, s.Connected && !job.Canceling)
+		message := job.Message
+		if job.Total == 0 && job.Written > 0 {
+			message = progressBytes(job.Written) + " processed" + suffix
+		}
+		layoutChanged := result.Text != message
+		setLabel(result, message)
+		setToolVisible(result, message != "")
 		if layoutChanged && pane.onLayout != nil {
 			pane.onLayout()
 		}
-		if visible && shownJob != job.ID && pane.showFeedback != nil {
-			pane.showFeedback()
-		}
-		if visible {
-			shownJob = job.ID
-		} else {
-			shownJob = 0
-		}
 	})
-	return panel
 }

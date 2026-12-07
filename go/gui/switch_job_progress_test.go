@@ -49,6 +49,7 @@ func TestSwitchJobProgressKeepsItsLayoutWhileRunning(t *testing.T) {
 			return positions
 		}
 		initial := layout()
+		progressHeight := panel.MinSize().Height
 		job.State, job.Phase, job.Written, job.Total = "running", "write-nca", 4*mib, 8*mib
 		job.Progress = switchlink.JobProgress{Reported: true, Item: "1234567890abcdef1234567890abcdef.nca",
 			Elapsed: 125, Rate: 2 * mib, ReceiveRate: mib, Received: 2 * mib,
@@ -75,8 +76,98 @@ func TestSwitchJobProgressKeepsItsLayoutWhileRunning(t *testing.T) {
 		job.State, job.Message = "complete", "Title installed"
 		render(true)
 		requireTabLabel(t, panel, "Title installed")
-		require.Equal(t, initial, layout())
+		requireToolProgressHidden(t, panel)
+		require.Less(t, panel.MinSize().Height, progressHeight)
 	}
+}
+
+func TestSwitchCanceledJobsReplaceProgressWithDismissibleFeedback(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	for _, tc := range []struct {
+		action, title string
+		fromDesktop   bool
+	}{
+		{action: "install", title: "Install canceled", fromDesktop: true},
+		{action: "copy-folder", title: "Folder transfer canceled"},
+		{action: "save-restore", title: "Save restore canceled"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			tools, pane := &switchTools{}, &fileToolPane{}
+			var panel fyne.CanvasObject
+			if tc.action == "save-restore" {
+				panel = tools.saveJobFeedback(pane)
+			} else {
+				panel = tools.jobFeedback(pane, tc.action != "install")
+			}
+			job := switchlink.Job{ID: 1, Action: tc.action, Name: "example", State: "running"}
+			render := func() { tools.render[0](switchlink.Snapshot{Job: job, Connected: true}) }
+			render()
+			cancel := findVisibleButtonByText(t, panel, "Cancel")
+			require.False(t, cancel.Disabled())
+			if tc.fromDesktop {
+				job.Canceling = true
+				render()
+				requireTabLabel(t, panel, "Canceling…")
+				require.True(t, cancel.Disabled())
+				job.Message = "Install canceled. Storage cleanup was incomplete."
+			}
+			job.State, job.Canceling = "canceled", false
+			render()
+			requireTabLabel(t, panel, tc.title)
+			if tc.fromDesktop {
+				requireTabLabel(t, panel, "Storage cleanup was incomplete.")
+			}
+			require.Equal(t, toolCanceled, pane.job.phase)
+			requireToolProgressHidden(t, panel)
+			var icon *widget.Icon
+			visitTabWidgets(panel, func(object fyne.CanvasObject) {
+				if status, ok := object.(*widget.Icon); ok {
+					icon = status
+				}
+			})
+			require.NotNil(t, icon)
+			require.Equal(t, theme.ColorNameWarning, icon.Resource.(*theme.ThemedResource).ThemeColorName())
+			test.Tap(findVisibleButtonByText(t, panel, "Dismiss"))
+			require.False(t, panel.Visible())
+			require.Nil(t, pane.job)
+			render()
+			require.False(t, panel.Visible(), "polling must not bring the dismissed result back")
+			job.ID++
+			render()
+			requireTabLabel(t, panel, tc.title)
+		})
+	}
+}
+
+func requireToolProgressHidden(t *testing.T, panel fyne.CanvasObject) {
+	t.Helper()
+	visitTabWidgets(panel, func(object fyne.CanvasObject) {
+		switch object := object.(type) {
+		case *widget.ProgressBar, *widget.ProgressBarInfinite:
+			t.Error("the finished job still shows a progress bar")
+		case *widget.Button:
+			require.NotEqual(t, "Cancel", object.Text)
+		}
+	})
+}
+
+func TestSwitchCopyResultsKeepWarningsAndErrorsDistinct(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools, pane := &switchTools{}, &fileToolPane{}
+	panel := tools.jobFeedback(pane, true)
+	job := switchlink.Job{ID: 1, Action: "copy-folder", Name: "example", State: "partial",
+		Message: "Folder saved, but the Switch could not set its archive bit"}
+	tools.render[0](switchlink.Snapshot{Job: job, Connected: true})
+	requireTabLabel(t, panel, "Folder transfer completed with warning")
+	requireTabLabel(t, panel, job.Message)
+	require.Equal(t, "Completed with warning", pane.job.activityStatus())
+	test.Tap(findVisibleButtonByText(t, panel, "Dismiss"))
+
+	job.ID, job.State, job.Message = 2, "failed", "USB disconnected before the Switch confirmed the result."
+	tools.render[0](switchlink.Snapshot{Job: job})
+	requireTabLabel(t, panel, "Folder transfer failed")
+	requireTabLabel(t, panel, job.Message)
+	require.Equal(t, "Failed", pane.job.activityStatus())
 }
 
 func TestSwitchProgressUsesExistingMonospaceForReadouts(t *testing.T) {

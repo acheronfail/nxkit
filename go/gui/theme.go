@@ -9,7 +9,7 @@ import (
 
 var (
 	switchNeonBlue     = color.NRGBA{R: 0x00, G: 0xc3, B: 0xe3, A: 0xff}
-	switchNeonRed      = color.NRGBA{R: 0xff, G: 0x45, B: 0x54, A: 0xff}
+	switchNeonRed      = color.NRGBA{R: 0xff, G: 0x57, B: 0x5f, A: 0xff}
 	switchBlueLight    = color.NRGBA{R: 0x00, G: 0x6c, B: 0x80, A: 0xff}
 	switchRedLight     = color.NRGBA{R: 0xb9, G: 0x26, B: 0x38, A: 0xff}
 	switchHoverLight   = color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0x40}
@@ -72,6 +72,16 @@ func (t nxkitTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) c
 			return switchRedLight
 		}
 		return switchNeonRed
+	case theme.ColorNameSuccess:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0x1a, G: 0x6d, B: 0x3b, A: 0xff}
+		}
+		return color.NRGBA{R: 0x75, G: 0xc8, B: 0x96, A: 0xff}
+	case theme.ColorNameWarning:
+		if variant == theme.VariantLight {
+			return color.NRGBA{R: 0x8d, G: 0x52, B: 0x00, A: 0xff}
+		}
+		return color.NRGBA{R: 0xf4, G: 0xbb, B: 0x63, A: 0xff}
 	case theme.ColorNameSeparator, theme.ColorNameInputBorder:
 		if variant == theme.VariantLight {
 			return color.NRGBA{R: 0x77, G: 0x87, B: 0x95, A: 0xff}

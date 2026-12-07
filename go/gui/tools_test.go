@@ -150,7 +150,12 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 			if visibleButtonCountByText(tab, "Cancel") != 0 {
 				t.Fatal("picker and cancel button did not reset after cancellation")
 			}
-			require.NotNil(t, findVisibleButtonByText(t, tab, tt.runText))
+			requireTabLabel(t, tab, "Canceled")
+			requireToolProgressHidden(t, tab)
+			test.Tap(findVisibleButtonByText(t, tab, "Dismiss"))
+			requireTabLabel(t, tab, filepath.Base(tt.path))
+			require.False(t, findVisibleButtonByText(t, tab, tt.runText).Disabled())
+			require.Zero(t, visibleButtonCountByText(tab, "Activity (1)"))
 		})
 	}
 }
@@ -193,6 +198,76 @@ func TestToolsKeepResultUntilAskedToShowOutput(t *testing.T) {
 	test.Tap(findVisibleButtonByText(t, tab, "Show output"))
 	if revealed != out {
 		t.Fatalf("revealed path = %q, want %q", revealed, out)
+	}
+	test.Tap(findVisibleButtonByText(t, tab, "Dismiss"))
+	require.Zero(t, visibleButtonCountByText(tab, "Show output"))
+	require.Zero(t, visibleButtonCountByText(tab, "Activity (1)"))
+	require.FileExists(t, out)
+}
+
+func TestToolsInPlaceResultRequiresChoosingInputAgain(t *testing.T) {
+	for _, canceled := range []bool{true, false} {
+		name := "failed"
+		if canceled {
+			name = "canceled"
+		}
+		t.Run(name, func(t *testing.T) {
+			useTabTestApp(t)
+			input := filepath.Join(t.TempDir(), "backup.bin")
+			require.NoError(t, os.WriteFile(input, nil, 0o644))
+			updates := make(chan func(), 1)
+			deps := inactiveToolsTabDependencies(t)
+			deps.updateUI = func(update func()) { updates <- update }
+			deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(input) }
+			deps.split = func(ctx context.Context, _ string, _, inPlace bool, _ int64, _ tools.ProgressFunc) (tools.SplitResult, error) {
+				if !inPlace {
+					return tools.SplitResult{}, errors.New("expected to split in place")
+				}
+				if canceled {
+					<-ctx.Done()
+					return tools.SplitResult{}, ctx.Err()
+				}
+				return tools.SplitResult{}, errors.New("write failed")
+			}
+			tab := newToolsTab(deps)
+			defer tab.close()
+			window := test.NewTempWindow(t, tab.content)
+			oldWindow := mainWindow
+			mainWindow = window
+			t.Cleanup(func() { mainWindow = oldWindow })
+			tap := func(text string) { test.Tap(findVisibleButtonByText(t, tab.content, text)) }
+			tap("Choose file…")
+			var keep *widget.Check
+			visitTabWidgets(tab.content, func(object fyne.CanvasObject) {
+				if check, ok := object.(*widget.Check); ok && check.Text == "Keep original file" {
+					keep = check
+				}
+			})
+			require.NotNil(t, keep)
+			keep.SetChecked(false)
+			tap("Split")
+			popup, ok := window.Canvas().Overlays().Top().(*widget.PopUp)
+			require.True(t, ok)
+			test.Tap(findVisibleButtonByText(t, popup.Content, "Split in place"))
+			if canceled {
+				tap("Cancel")
+			}
+			applyUIUpdate(t, updates)
+			if canceled {
+				requireTabLabel(t, tab.content, "Canceled")
+			} else {
+				requireTabLabel(t, tab.content, "Couldn’t split the file")
+				requireTabLabelContaining(t, tab.content, "write failed")
+			}
+			requireTabLabelContaining(t, tab.content, "The original may have changed and the output may be incomplete.")
+			requireToolProgressHidden(t, tab.content)
+			require.Zero(t, visibleButtonCountByText(tab.content, "Split"))
+			tap("Dismiss")
+			require.True(t, findVisibleButtonByText(t, tab.content, "Split").Disabled())
+			tap("Choose file…")
+			require.False(t, findVisibleButtonByText(t, tab.content, "Split").Disabled())
+			require.True(t, keep.Checked)
+		})
 	}
 }
 
@@ -410,11 +485,11 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	requireTabLabel(t, tab, "NSZ decompressed")
 	tap("Show output")
 	require.Equal(t, output, revealed)
-	tap("Start over")
+	tap("Dismiss")
 	tap("Activity (1)")
 	tap("Split file · Canceled")
 	requireTabLabel(t, tab, "Canceled")
-	tap("Start over")
+	tap("Dismiss")
 	require.Zero(t, visibleButtonCountByText(tab, "Activity"))
 	require.Zero(t, visibleButtonCountByText(tab, "Activity (1)"))
 }
@@ -525,6 +600,12 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	require.NoError(t, err)
 
 	deps := defaultToolsTabDependencies()
+	split := deps.split
+	deps.split = func(ctx context.Context, path string, archive, inPlace bool, size int64, progress tools.ProgressFunc) (tools.SplitResult, error) {
+		result, err := split(ctx, path, archive, inPlace, size, progress)
+		result.ArchiveBitError = errors.New("archive bit unavailable")
+		return result, err
+	}
 	updates := make(chan func(), 8)
 	deps.updateUI = func(f func()) { updates <- f }
 	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(input) }
@@ -570,6 +651,8 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	for visibleButtonCountByText(tab, "Show output") == 0 {
 		applyUIUpdate(t, updates)
 	}
+	requireTabLabel(t, tab, "File split with warning")
+	requireTabLabelContaining(t, tab, "Set the folder’s archive bit")
 	partData, err := os.ReadFile(firstPart)
 	require.NoError(t, err)
 	require.Equal(t, original, partData)
@@ -590,8 +673,8 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	require.FileExists(t, input)
 	require.FileExists(t, firstPart)
 	tap("Activity (2)")
-	tap("Split file · Complete")
-	requireTabLabel(t, tab, "File split")
+	tap("Split file · Completed with warning")
+	requireTabLabel(t, tab, "File split with warning")
 }
 
 func selectSplitMode(t *testing.T, view fyne.CanvasObject, mode string) {

@@ -105,6 +105,7 @@ func newSplitAndRejoinTool(deps toolsTabDependencies) toolsPickerItem {
 			result, err := deps.split(ctx, path, archive, inPlace, 0, progress)
 			outcome := fileToolResult{path: result.FirstPart}
 			if result.ArchiveBitError != nil {
+				outcome.warning = true
 				outcome.message = "Set the folder’s archive bit on the SD card before using it on the Switch."
 			}
 			return outcome, err

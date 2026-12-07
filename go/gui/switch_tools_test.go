@@ -63,6 +63,15 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	require.NotNil(t, code)
 	codeWidth := fyne.MeasureText(code.Text, theme.Size(code.SizeName), code.TextStyle).Width
 	require.GreaterOrEqual(t, code.Size().Width, codeWidth+2*theme.InnerPadding())
+	tools.connectionErr = "Could not start Wi-Fi pairing. Address unavailable."
+	tools.update()
+	for _, pane := range panes {
+		requireTabLabel(t, pane.region, tools.connectionErr)
+	}
+	mode.SetSelected("USB")
+	check(true, false, false)
+	require.Empty(t, tools.connectionErr)
+	mode.SetSelected("Wi-Fi")
 	tools.update()
 	check(false, true, false)
 }
@@ -287,7 +296,10 @@ func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {
 	s.Titles = nil
 	render()
 	require.Equal(t, 0, list.Length())
-	requireTabLabel(t, browse.region, "Deleted Fixture.")
+	requireTabLabel(t, browse.region, "Title deleted")
+	requireTabLabel(t, browse.region, "Fixture")
+	test.Tap(findVisibleButtonByText(t, browse.region, "Dismiss"))
+	require.Nil(t, browse.job)
 }
 
 func TestSaveBackupControlsFollowTheConnectedSwitch(t *testing.T) {

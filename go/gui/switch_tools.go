@@ -31,6 +31,7 @@ type switchTools struct {
 	folderBrowser func(switchlink.Snapshot)
 	connectMode   string
 	pairAddress   string
+	connectionErr string
 }
 
 func newSwitchTools(deps toolsTabDependencies) (*switchTools, *fileToolPane, *fileToolPane, *fileToolPane) {
@@ -62,6 +63,7 @@ func (t *switchTools) start(connect func() (*switchlink.Session, error), updateU
 		return err
 	}
 	t.session = session
+	t.connectionErr = ""
 	stop := make(chan struct{})
 	t.stop = stop
 	t.update()
@@ -100,32 +102,32 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 	if t.pairAddress == "" && len(addresses) > 0 {
 		t.pairAddress = addresses[0]
 	}
-	status, setStatus := newActivityStatus(toolText(""))
+	statusLabel := toolHeading("")
+	status, setStatus := newActivityStatus(statusLabel)
 	instructions := toolText("")
 	pairing := newPathLabel("")
 	code := newPathLabel("")
 	code.TextStyle.Bold = true
 	code.SizeName = theme.SizeNameSubHeadingText
-	wifi := widget.NewButton("Start Wi-Fi pairing", func() {
-		connect := func() (*switchlink.Session, error) { return switchlink.Start(address.Selected) }
+	startConnection := func(connect func() (*switchlink.Session, error), failure string) {
 		if err := t.start(connect, deps.updateUI); err != nil {
-			if setStatus("Could not start Wi-Fi pairing. "+err.Error(), false) && pane.onLayout != nil {
-				pane.onLayout()
-			}
+			t.connectionErr = failure + " " + err.Error()
+			t.update()
 		}
+	}
+	wifi := widget.NewButton("Start Wi-Fi pairing", func() {
+		startConnection(func() (*switchlink.Session, error) { return switchlink.Start(address.Selected) },
+			"Could not start Wi-Fi pairing.")
 	})
 	usb := widget.NewButton("Connect USB", func() {
-		if err := t.start(switchlink.StartUSB, deps.updateUI); err != nil {
-			if setStatus("Could not start USB connection. "+err.Error(), false) && pane.onLayout != nil {
-				pane.onLayout()
-			}
-		}
+		startConnection(switchlink.StartUSB, "Could not start USB connection.")
 	})
 	usb.Importance = widget.HighImportance
 	wifi.Importance = widget.HighImportance
 	mode := widget.NewRadioGroup([]string{"USB", "Wi-Fi"}, func(selected string) {
 		if t.connectMode != selected {
 			t.connectMode = selected
+			t.connectionErr = ""
 			t.update()
 		}
 	})
@@ -133,6 +135,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 	address.OnChanged = func(ip string) {
 		if t.pairAddress != ip {
 			t.pairAddress = ip
+			t.connectionErr = ""
 			t.update()
 		}
 	}
@@ -194,18 +197,29 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		setLabel(pairing, s.Address)
 		setLabel(code, s.PairCode)
 		message := ""
+		importance := widget.MediumImportance
 		switch {
 		case s.Connected:
-			message = fmt.Sprintf("Switch connected over %s · Horizon %s · %s mode", s.Transport, s.Device.Firmware, s.Device.Mode)
+			message = "Switch connected over " + s.Transport
+			if s.Device.Firmware != "" {
+				message += " · Horizon " + s.Device.Firmware
+			}
+			if s.Device.Mode != "" {
+				message += " · " + s.Device.Mode + " mode"
+			}
+			importance = widget.SuccessImportance
 			setLabel(instructions, "")
 		case s.Transport == "USB":
 			message = s.USBIssue
 			if message == "" {
 				message = "Waiting for NXKit Companion over USB"
+			} else {
+				importance = widget.WarningImportance
 			}
 			setLabel(instructions, "Connect a USB data cable and press Y in NXKit Companion.")
 		case s.Paired:
 			message = "Waiting for the Switch to respond"
+			importance = widget.WarningImportance
 			setLabel(instructions, "Keep NXKit Companion open. Start a new session to pair again.")
 		case active && s.DiscoveryName != "":
 			message = "Discoverable as " + s.DiscoveryName
@@ -213,16 +227,23 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		case active:
 			message = "Waiting for the Switch to pair"
 			setLabel(instructions, "Press X in NXKit Companion and enter the manual address. The four-digit code is needed once.")
-		case len(addresses) == 0:
-			message = "USB is available. Connect to a local network for Wi-Fi pairing."
-			setLabel(instructions, "")
 		default:
-			message = "Connect directly over USB or pair over your local network."
+			if usingWiFi && len(addresses) == 0 {
+				message = "Connect to a local network to start Wi-Fi pairing."
+				importance = widget.WarningImportance
+			}
 			if len(companionNRO) > 0 {
 				setLabel(instructions, "Save the Switch app (.nro) to the switch folder on the SD card, then open it from Homebrew Menu.")
 			} else {
 				setLabel(instructions, "Build the companion with just companion and place its NRO in the switch folder on the SD card.")
 			}
+		}
+		if !active && t.connectionErr != "" {
+			message, importance = t.connectionErr, widget.DangerImportance
+		}
+		if statusLabel.Importance != importance {
+			statusLabel.Importance = importance
+			statusLabel.Refresh()
 		}
 		statusChanged := setStatus(message, active && !s.Connected && s.USBIssue == "")
 		setToolVisible(instructions, instructions.Text != "")
@@ -287,8 +308,6 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	var selected switchlink.Title
 	detailsHeading := toolHeading("")
 	details := toolText("")
-	deletionStatus := toolText("")
-	feedback, setFeedback := newActivityStatus(deletionStatus)
 	updateHint := toolText("Update NXKit Companion to delete installed titles.")
 	remove := widget.NewButtonWithIcon("Delete title…", theme.DeleteIcon(), func() {
 		title, session, shownRevision := selected, t.session, revision
@@ -399,9 +418,26 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	listSpace.SetMinSize(fyne.NewSize(1, 220))
 	listBody := container.NewStack(listSpace, list)
 	browser := switchControlPanel(
-		switchFieldAction(search, refresh), catalog, listBody, feedback, selection,
+		switchFieldAction(search, refresh), catalog, listBody, selection,
 	)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), browser)
+	deletionStatus := toolHeading("")
+	deletionProgress, setDeletionProgress := newActivityStatus(deletionStatus)
+	feedback := t.addJobFeedback(pane, func(action string) bool { return action == "delete" },
+		switchControlPanel(deletionProgress), func(s switchlink.Snapshot) {
+			if s.Job.ID == 0 {
+				setDeletionProgress("", false)
+				return
+			}
+			_, _, deletionStatus.Importance = switchJobState(s.Job, s.Connected)
+			message := "Deleting " + s.Job.Name + "…"
+			if !s.Connected {
+				message = "Waiting for the Switch to confirm deletion…"
+			}
+			if setDeletionProgress(message, s.Connected) && pane.onLayout != nil {
+				pane.onLayout()
+			}
+		})
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), feedback, t.connection(deps, pane), browser)
 	pane.toolDropTarget = newToolDropTarget(body, nil)
 	pane.refresh = func() { t.update() }
 	t.render = append(t.render, func(s switchlink.Snapshot) {
@@ -433,25 +469,6 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		setSwitchLabelsEnabled(s.Connected, catalogStatus)
 		setToolVisible(listBody, s.Connected && revision != 0)
 		refreshSelection(s)
-
-		if job := s.Job; job.Action == "delete" {
-			_, _, deletionStatus.Importance = switchJobState(job, s.Connected)
-			switch {
-			case job.Active() && !s.Connected:
-				message = "Waiting for the Switch to confirm deletion…"
-			case job.Active():
-				message = "Deleting " + job.Name + "…"
-			case job.State == "complete":
-				message = "Deleted " + job.Name + "."
-			case job.State == "canceled":
-				message = "Title deletion canceled."
-			default:
-				message = "Couldn’t delete " + job.Name + ". " + job.Message
-			}
-			layoutChanged = setFeedback(message, job.Active()) || layoutChanged
-		} else {
-			layoutChanged = setFeedback("", false) || layoutChanged
-		}
 		if layoutChanged && pane.onLayout != nil {
 			pane.onLayout()
 		}
@@ -521,7 +538,7 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 			container.New(layout.NewCustomPaddedLayout(0, 0, 0, controlGap-theme.Padding()), sd.content()), internal.content()),
 		inspectionHint, feedback, widget.NewSeparator(), switchWorkflowFooter(run),
 	)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), progress, packageForm)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress, t.connection(deps, pane), packageForm)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setFeedback
 	pane.refresh = func() { t.update() }
@@ -653,7 +670,7 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 	form := switchControlPanel(connectionHint, localPicker, archive, overwrite,
 		switchPickerRow(chooseFolder, folderPath), feedback, widget.NewSeparator(), switchWorkflowFooter(send, update),
 	)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), progress, form)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress, t.connection(deps, pane), form)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setFeedback
 	pane.refresh = t.update
