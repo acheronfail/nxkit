@@ -137,7 +137,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		t.update()
 	})
 	save := widget.NewButton("Save Switch app…", func() {
-		deps.saveFile("Save the NXKit Switch app", "nxkit-companion.nro",
+		deps.saveFile("Save the NXKit Switch app", switchlink.CompanionFilename,
 			[]nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
 				if err := os.WriteFile(path, companionNRO, 0644); err != nil {
 					showError(err)
@@ -594,20 +594,19 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 		t.update()
 	})
 	send.Importance = widget.HighImportance
-	update := widget.NewButton("Update companion…", func() {
-		deps.chooseFile("Choose an updated NXKit Companion NRO",
-			[]nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
-				if t.session == nil || !t.snapshot.Connected {
-					return
-				}
-				if err := t.session.UpdateCompanion(path); err != nil {
-					setFeedback(err.Error())
-					return
-				}
-				setFeedback("")
-				t.update()
-			})
+	nro := companionNRO
+	update := widget.NewButton("Update companion", func() {
+		if t.session == nil {
+			return
+		}
+		if err := t.session.UpdateCompanionData(nro); err != nil {
+			setFeedback(err.Error())
+			return
+		}
+		setFeedback("")
+		t.update()
 	})
+	setToolVisible(update, len(nro) > 0)
 	progress := t.jobFeedback(pane, true)
 	form := switchControlPanel(connectionHint, switchPickerRow(choose, selected),
 		switchPickerRow(chooseFolder, folderPath), feedback, widget.NewSeparator(), switchWorkflowFooter(send, update),
@@ -631,7 +630,7 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 		setToolEnabled(choose, ready)
 		setToolEnabled(chooseFolder, ready)
 		setToolEnabled(send, ready && path != "")
-		setToolEnabled(update, ready)
+		setToolEnabled(update, ready && len(nro) > 0)
 	})
 	return pane
 }

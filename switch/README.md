@@ -49,10 +49,10 @@ the Switch SD card. The default folder is `/switch`. You can also enter a path
 to a new folder, which NXKit creates when sending the file. If the file already
 exists on the SD card, choose another filename or folder.
 
-Choose **Update companion** in the same tool to send a newer NXKit Companion
-NRO over USB or Wi-Fi. The running app verifies the new file before it replaces
-its NRO. When the transfer completes, exit and reopen NXKit Companion from
-Homebrew Menu to use the update.
+Choose **Update companion** in the same tool to send the NXKit Companion NRO
+bundled with the desktop app over USB or Wi-Fi. The running app verifies the
+file before replacing its NRO. When the transfer completes, exit and reopen
+NXKit Companion from Homebrew Menu to use the update.
 
 If the companion stays at **Detached** with a USB-C to USB-C cable, try a
 data-capable USB-A to USB-C cable. Use a USB-A adapter or hub if the computer

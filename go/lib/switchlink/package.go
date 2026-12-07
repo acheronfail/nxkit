@@ -1,6 +1,7 @@
 package switchlink
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type Package struct {
 	Name  string
 	size  int64
 	parts []packagePart
+	data  *bytes.Reader
 }
 
 func isPackageName(name string) bool {
@@ -138,6 +140,9 @@ func (p *Package) CheckUnchanged() error {
 func (p *Package) ReadAt(b []byte, offset int64) (int, error) {
 	if offset < 0 {
 		return 0, errors.New("negative package offset")
+	}
+	if p.data != nil {
+		return p.data.ReadAt(b, offset)
 	}
 	read := 0
 	for _, part := range p.parts {

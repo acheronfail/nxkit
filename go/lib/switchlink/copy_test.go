@@ -54,4 +54,16 @@ func TestCopyAndUpdateUseTheConnectedSession(t *testing.T) {
 	require.NoError(t, s.UpdateCompanion(nro))
 	require.Equal(t, fmt.Sprintf("update 2 32\n%x", sha256.Sum256(header)), request(http.MethodGet, "/poll", "", "").Body.String())
 	require.Equal(t, "update", s.Snapshot().Job.Action)
+	require.Equal(t, 200, request(http.MethodPost, "/jobs/2/status", "state=running&phase=copy-file", "").Code)
+	require.Equal(t, 200, request(http.MethodPost, "/jobs/2/status", "state=complete&phase=save-file", "").Code)
+
+	require.ErrorContains(t, s.UpdateCompanionData(nil), "not an NRO")
+	require.NoError(t, s.UpdateCompanionData(header))
+	require.Equal(t, CompanionFilename, s.Snapshot().Job.Name)
+	require.Equal(t, fmt.Sprintf("update 3 32\n%x", sha256.Sum256(header)), request(http.MethodGet, "/poll", "", "").Body.String())
+	require.Equal(t, 200, request(http.MethodPost, "/jobs/3/status", "state=running&phase=copy-file", "").Code)
+	header[16] = 'X'
+	reply = request(http.MethodGet, "/jobs/3/package", "", "bytes=16-19")
+	require.Equal(t, 206, reply.Code)
+	require.Equal(t, "NRO0", reply.Body.String())
 }

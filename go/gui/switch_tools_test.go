@@ -67,13 +67,24 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 
 func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
-	tools, browse, install, copyFile := newSwitchTools(defaultToolsTabDependencies())
+	originalNRO := companionNRO
+	t.Cleanup(func() { companionNRO = originalNRO })
+	companionNRO = nil
+	_, _, _, withoutBundle := newSwitchTools(defaultToolsTabDependencies())
+	require.False(t, findButtonByText(t, withoutBundle.region, "Update companion").Visible())
+	companionNRO = make([]byte, 32)
+	copy(companionNRO[16:], "NRO0")
+	deps := defaultToolsTabDependencies()
+	deps.chooseFile = func(string, []nativeFileFilter, func(string)) {
+		t.Fatal("updating the bundled companion should not open a file picker")
+	}
+	tools, browse, install, copyFile := newSwitchTools(deps)
 	search := findTabEntry(t, browse.region, "Search name or title ID")
 	refresh := findVisibleButtonByText(t, browse.region, "Refresh")
 	choosePackage := findVisibleButtonByText(t, install.region, "Choose package…")
 	chooseFile := findVisibleButtonByText(t, copyFile.region, "Choose file…")
 	chooseFolder := findVisibleButtonByText(t, copyFile.region, "Choose SD folder…")
-	update := findVisibleButtonByText(t, copyFile.region, "Update companion…")
+	update := findVisibleButtonByText(t, copyFile.region, "Update companion")
 	sd := findVisibleButtonByText(t, install.region, "SD card")
 	internal := findVisibleButtonByText(t, install.region, "Internal storage")
 
@@ -111,6 +122,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	require.False(t, chooseFile.Disabled())
 	require.False(t, update.Disabled())
 	require.False(t, chooseFolder.Disabled())
+	test.Tap(update)
 
 	const mib = 1024 * 1024
 	s.Device.Storage = true

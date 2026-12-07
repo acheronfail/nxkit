@@ -1,6 +1,7 @@
 package switchlink
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+)
+
+const (
+	CompanionFilename = "nxkit-companion.nro"
+	maxCompanionSize  = 64 << 20
 )
 
 func (s *Session) CopyFile(path, folder string) error {
@@ -36,14 +42,30 @@ func (s *Session) UpdateCompanion(path string) error {
 	if err != nil {
 		return err
 	}
-	if pkg.Size() > 64<<20 {
+	return s.queueCompanionUpdate(pkg)
+}
+
+// UpdateCompanionData queues an update from an in-memory NRO.
+func (s *Session) UpdateCompanionData(nro []byte) error {
+	if len(nro) > maxCompanionSize {
+		return errors.New("companion NRO exceeds 64 MiB")
+	}
+	return s.queueCompanionUpdate(&Package{
+		Name: CompanionFilename,
+		size: int64(len(nro)),
+		data: bytes.NewReader(bytes.Clone(nro)),
+	})
+}
+
+func (s *Session) queueCompanionUpdate(pkg *Package) error {
+	if pkg.Size() > maxCompanionSize {
 		pkg.Close()
 		return errors.New("companion NRO exceeds 64 MiB")
 	}
 	var magic [4]byte
 	if _, err := pkg.ReadAt(magic[:], 16); err != nil || string(magic[:]) != "NRO0" {
 		pkg.Close()
-		return errors.New("the selected file is not an NRO")
+		return errors.New("the companion file is not an NRO")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, io.NewSectionReader(pkg, 0, pkg.Size())); err != nil {
