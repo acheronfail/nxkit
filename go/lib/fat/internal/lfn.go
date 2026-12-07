@@ -2,7 +2,6 @@ package internal
 
 import (
 	"encoding/binary"
-	"strings"
 	"unicode/utf16"
 )
 
@@ -41,23 +40,21 @@ func fatLongFileNameFromBytes(data []byte) fatLongFileName {
 	return lfn
 }
 
-func (lfn *fatLongFileName) extractNamePart() string {
-	var name strings.Builder
-
+func (lfn *fatLongFileName) extractNamePart() []uint16 {
+	name := make([]uint16, 0, longFileNameUtf16Length)
 	lfnBytes := make([]byte, longFileNameUtf16Length*2)
 	copy(lfnBytes[0:10], lfn.LDIR_Name1[:])
 	copy(lfnBytes[10:22], lfn.LDIR_Name2[:])
 	copy(lfnBytes[22:26], lfn.LDIR_Name3[:])
 
-	// Convert the UTF-16 bytes to runes
 	for i := 0; i < len(lfnBytes); i += 2 {
-		if lfnBytes[i] == 0x00 && lfnBytes[i+1] == 0x00 {
+		unit := binary.LittleEndian.Uint16(lfnBytes[i : i+2])
+		if unit == 0 || unit == 0xffff {
 			break
 		}
-		name.WriteRune(rune(binary.LittleEndian.Uint16(lfnBytes[i : i+2])))
+		name = append(name, unit)
 	}
-
-	return name.String()
+	return name
 }
 
 func calculateShortNameChecksum(shortName []byte) uint8 {
@@ -68,13 +65,9 @@ func calculateShortNameChecksum(shortName []byte) uint8 {
 	return sum
 }
 
-func (fs *FileSystem) createLongFileNameEntries(longName string, checksum uint8) []fatLongFileName {
-	numLfnEntries := fs.numDirectoryEntriesRequired(longName) - 1
-	if numLfnEntries < 1 {
-		return nil
-	}
-
+func createLongFileNameEntries(longName string, checksum uint8) []fatLongFileName {
 	runes := utf16.Encode([]rune(longName))
+	numLfnEntries := (len(runes) + longFileNameUtf16Length - 1) / longFileNameUtf16Length
 	lfnEntries := make([]fatLongFileName, numLfnEntries)
 	limit := numLfnEntries - 1
 	for i := limit; i >= 0; i-- {

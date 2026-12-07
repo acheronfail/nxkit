@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"math/rand"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/acheronfail/nxkit/lib/fat/boot_sector"
 	"github.com/acheronfail/nxkit/lib/fat/testdata"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type mockDirEntryNames struct {
@@ -53,24 +55,20 @@ func mockDirEntry(names mockDirEntryNames) Entry {
 func createFs(t *testing.T) *FileSystem {
 	t.Helper()
 
-	backend, err := file.OpenFromPath(testdata.GetFatDiskImagePath(), false)
+	backend, err := file.OpenFromPath(testdata.CopyFatDiskImage(t), false)
 	assert.Nil(t, err)
 
 	var fnTable func([]byte) FatTable
-	var fnBytes func(*FileSystem) ([]byte, error)
 	switch testdata.GetFatType() {
 	case boot_sector.Fat32:
 		fnTable = NewFat32Table
-		fnBytes = GetRootDirectoryBytesFromCluster(2)
 	case boot_sector.Fat16:
 		fnTable = NewFat16Table
-		fnBytes = GetRootDirectoryBytesDedicatedArea
 	case boot_sector.Fat12:
-		fnTable = NewFat16Table
-		fnBytes = GetRootDirectoryBytesDedicatedArea
+		fnTable = NewFat12Table
 	}
 
-	fs, err := NewFileSystem(backend, 0, testdata.GetFatType(), fnTable, fnBytes)
+	fs, err := NewFileSystem(backend, 0, testdata.GetFatType(), fnTable)
 	assert.Nil(t, err)
 	return fs
 }
@@ -81,7 +79,8 @@ func TestNumEntriesRequired(t *testing.T) {
 
 	for _, tc := range mockNames {
 		t.Run(tc.longFileName, func(t *testing.T) {
-			n := fs.numDirectoryEntriesRequired(tc.longFileName)
+			entry := fs.createNewEntry(tc.longFileName, &fatTime{}, 0, 0, nil)
+			n := len(directoryEntryItems(entry))
 			assert.Equal(t, tc.lfnCount+1, n)
 		})
 	}
@@ -122,39 +121,32 @@ func TestCreateShortFileName(t *testing.T) {
 			}
 
 			sfn, sfnBytes, ntRes := fs.createShortName(tc.longFileName, siblingEntries)
+			assert.Equal(t, tc.shortFileNameBytes, sfnBytes)
 			assert.Equal(t, tc.ntRes, ntRes)
 			assert.Equal(t, strings.ToUpper(tc.shortFileName), sfn)
-			assert.Equal(t, tc.shortFileNameBytes, sfnBytes)
 		})
 	}
 }
 
 func TestCreateLongFileNameEntries(t *testing.T) {
-	fs := createFs(t)
-	defer fs.Close()
-
 	t.Run("lfn - 1 entry mixed case", func(t *testing.T) {
 		name := "MiXeD.mIx"
-		entries := fs.createLongFileNameEntries(name, 0)
+		entries := createLongFileNameEntries(name, 0)
 		assert.Len(t, entries, 1)
-		assert.Equal(t, fs.numDirectoryEntriesRequired(name)-1, len(entries))
 	})
 
 	t.Run("lfn - 1 entry 13 chars", func(t *testing.T) {
 		name := "1234567890123"
-		entries := fs.createLongFileNameEntries(name, 0)
+		entries := createLongFileNameEntries(name, 0)
 		assert.Len(t, entries, 1)
-		assert.Equal(t, fs.numDirectoryEntriesRequired(name)-1, len(entries))
 	})
 
 	t.Run("lfn - 2 entries", func(t *testing.T) {
 		name := "longer than 13 chars"
-		entries := fs.createLongFileNameEntries(name, 0)
+		entries := createLongFileNameEntries(name, 0)
 		assert.Len(t, entries, 2)
-		assert.Equal(t, fs.numDirectoryEntriesRequired(name)-1, len(entries))
 	})
 
-	// TODO: tests for multi-byte unicode characters that would break if we indexed raw utf8
 }
 
 func TestReadDirectoryEntries(t *testing.T) {
@@ -393,6 +385,59 @@ func getCluster(t *testing.T, fs *FileSystem, path string) uint32 {
 	assert.True(t, ok)
 
 	return inner.entry.clusterNumber()
+}
+
+func TestEditFilesWithLegacyDuplicateShortAliases(t *testing.T) {
+	fs := createFs(t)
+	defer fs.Close()
+	const (
+		dir    = "/write/LEGACY"
+		first  = dir + "/report spring.bin"
+		second = dir + "/report summer.bin"
+	)
+	require.NoError(t, fs.Mkdir(dir))
+	write := func(path string, flags int, data byte) {
+		t.Helper()
+		f, err := fs.OpenFile(path, flags|os.O_RDWR)
+		require.NoError(t, err)
+		defer f.Close()
+		n, err := f.WriteAt([]byte{data}, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+	}
+	read := func(path string, data byte) {
+		t.Helper()
+		f, err := fs.OpenFile(path, os.O_RDONLY)
+		require.NoError(t, err)
+		defer f.Close()
+		var buf [1]byte
+		_, err = f.ReadAt(buf[:], 0)
+		require.NoError(t, err)
+		require.Equal(t, data, buf[0])
+	}
+	write(first, os.O_CREATE, 1)
+	write(second, os.O_CREATE, 2)
+
+	// Reproduce the directory that older writers could leave behind.
+	firstEntry, _, found, err := fs.findEntry(first)
+	require.NoError(t, err)
+	require.True(t, found)
+	secondEntry, parent, found, err := fs.findEntry(second)
+	require.NoError(t, err)
+	require.True(t, found)
+	index, dirBytes, err := fs.findIndexInParentBytes(secondEntry, parent.cluster)
+	require.NoError(t, err)
+	start := longNameStart(dirBytes, index)
+	secondEntry.DIR_Name = firstEntry.DIR_Name
+	require.NoError(t, fs.writeEntriesToParent(directoryEntryItems(secondEntry), parent.cluster, dirBytes, start))
+
+	write(second, os.O_TRUNC, 3)
+	read(first, 1)
+	read(second, 3)
+	require.NoError(t, fs.Rename(first, second))
+	_, err = fs.Stat(first)
+	require.Error(t, err)
+	read(second, 1)
 }
 
 func TestRename(t *testing.T) {

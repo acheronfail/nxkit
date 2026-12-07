@@ -13,8 +13,11 @@ func (t *FatTable) GetEoc() uint32                         { return t.eoc }
 func (t *FatTable) GetMaxCluster() uint32                  { return t.maxCluster }
 func (t *FatTable) GetClusterTarget(cluster uint32) uint32 { return t.clusters[cluster] }
 func (t *FatTable) SetClusterTarget(fs *FileSystem, cluster, target uint32) error {
+	if err := t.writeClusterTarget(fs, cluster, target); err != nil {
+		return err
+	}
 	t.clusters[cluster] = target
-	return t.writeClusterTarget(fs, cluster, target)
+	return nil
 }
 
 func NewFatTable(

@@ -20,7 +20,7 @@ func NewFat16Table(fatBytes []byte) FatTable {
 	}
 
 	return NewFatTable(fatId, eoc, maxCluster, clusters, func(fs *FileSystem, cluster, target uint32) error {
-		for i := range uint32(fs.BootSector.BPB_NumFATs) {
+		for i, end := fs.fatIndices(); i < end; i++ {
 			offset := fs.GetFatSectorOffset(i)
 			clusterOffset := offset + int64(cluster*fatEntrySize)
 			toWrite := make([]byte, 2)

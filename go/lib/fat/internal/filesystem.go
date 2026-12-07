@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/acheronfail/nxkit/lib/fat"
@@ -32,9 +34,10 @@ type FileSystem struct {
 	RootDirectorySectorCount uint32
 	DataSectorStart          uint32
 
-	Table                 FatTable
-	randIntn              func(n int) int
-	getRootDirectoryBytes func(fs *FileSystem) ([]byte, error)
+	Table      FatTable
+	randIntn   func(n int) int
+	activeFat  uint32
+	mirrorFats bool
 }
 
 func ReadBootSector(
@@ -62,7 +65,6 @@ func NewFileSystem(
 	backendOffset int64,
 	expectedFatType boot_sector.FatType,
 	parseFatTable func(data []byte) FatTable,
-	getRootDirectoryBytes func(fs *FileSystem) ([]byte, error),
 ) (*FileSystem, error) {
 	bootSector, err := ReadBootSector(disk, backendOffset)
 	if err != nil {
@@ -84,7 +86,7 @@ func NewFileSystem(
 	fatsSectorCount := fatSectorCount * uint32(bootSector.BPB_NumFATs)
 
 	rootDirectorySectorStart := fatsSectorStart + fatsSectorCount
-	rootDirectorySectorCount := uint32((32*bootSector.BPB_RootEntCnt + bootSector.BPB_BytsPerSec - 1) / bootSector.BPB_BytsPerSec)
+	rootDirectorySectorCount := (FatDirectoryEntrySize*uint32(bootSector.BPB_RootEntCnt) + bytesPerSector - 1) / bytesPerSector
 	dataSectorStart := rootDirectorySectorStart + rootDirectorySectorCount
 
 	// request write privileges, but don't fail if we don't get them
@@ -114,18 +116,31 @@ func NewFileSystem(
 		DataSectorStart:          dataSectorStart,
 		randIntn:                 randFunc,
 
-		getRootDirectoryBytes: getRootDirectoryBytes,
+		mirrorFats: true,
 	}
 
-	// TODONICE: support more than 2 fats
-	fat1Bytes, err := fs.getFatSectorBytes(1)
+	if fs.BootSector.Fat32 != nil && fs.BootSector.Fat32.BPB_ExtFlags&0x80 != 0 {
+		fs.mirrorFats = false
+		fs.activeFat = uint32(fs.BootSector.Fat32.BPB_ExtFlags & 0x0f)
+		if fs.activeFat >= uint32(fs.BootSector.BPB_NumFATs) {
+			disk.Close()
+			return nil, fmt.Errorf("active FAT index out of range: %d", fs.activeFat)
+		}
+	}
+	readFat := fs.activeFat
+	if fs.mirrorFats && fs.BootSector.BPB_NumFATs > 1 {
+		// Preserve the existing preference when mirrored copies disagree.
+		readFat = 1
+	}
+	fatBytes, err := fs.getFatSectorBytes(readFat)
 	if err != nil {
 		disk.Close()
 		return nil, err
 	}
 
-	// TODONICE: validate both fats are identical
-	fs.Table = parseFatTable(fat1Bytes)
+	fs.Table = parseFatTable(fatBytes)
+	// A FAT's last sector can have extra entries beyond the end of the volume.
+	fs.Table.maxCluster = min(fs.Table.maxCluster, uint32(bootSector.TotalSize()/bytesPerCluster)+2)
 	return fs, nil
 }
 
@@ -189,7 +204,7 @@ func (fs *FileSystem) OpenFile(path string, flags int) (fat.File, error) {
 				return nil, os.ErrPermission
 			}
 
-			index, parentDirBytes, err := fs.findIndexInParentBytes(existing.DIR_Name, parent.cluster)
+			index, parentDirBytes, err := fs.findIndexInParentBytes(existing, parent.cluster)
 			if err != nil {
 				return nil, err
 			}
@@ -243,14 +258,17 @@ func (fs *FileSystem) OpenFile(path string, flags int) (fat.File, error) {
 
 	t := asFatTime(time.Now())
 	baseName := filepath.Base(path)
-	newFileEntry := fs.createNewEntry(baseName, t, 0x00, 0, []Entry{})
-	nRequired := fs.numDirectoryEntriesRequired(baseName)
-	startIndex, newParentDirBytes, err := fs.getAvailableDirectoryEntry(nRequired, parent.cluster, parent.bytes)
+	if baseName == "." || baseName == ".." {
+		return nil, fmt.Errorf("invalid file name %q", baseName)
+	}
+	newFileEntry := fs.createNewEntry(baseName, t, 0x00, 0, parent.entries)
+	items := directoryEntryItems(newFileEntry)
+	startIndex, newParentDirBytes, err := fs.getAvailableDirectoryEntry(len(items), parent.cluster, parent.bytes)
 	if err != nil {
 		return nil, err
 	}
 
-	err = fs.writeEntryWithLfnToParent(baseName, newFileEntry, parent.cluster, newParentDirBytes, startIndex)
+	err = fs.writeEntriesToParent(items, parent.cluster, newParentDirBytes, startIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +322,9 @@ func (fs *FileSystem) Rmdir(path string) error {
 	if !found {
 		return fmt.Errorf("no such file or directory %s", path)
 	}
+	if parent == nil || filepath.Base(path) == "." || filepath.Base(path) == ".." {
+		return fmt.Errorf("cannot remove directory %s", path)
+	}
 	if !entry.IsDir() {
 		return fmt.Errorf("cannot rmdir file %s", path)
 	}
@@ -342,6 +363,9 @@ func (fs *FileSystem) Rename(srcPath, dstPath string) error {
 	if !found {
 		return fmt.Errorf("no such file or directory %s", srcPath)
 	}
+	if srcParent == nil || filepath.Base(srcPath) == "." || filepath.Base(srcPath) == ".." {
+		return fmt.Errorf("cannot rename directory %s", srcPath)
+	}
 	if srcEntry.IsReadOnly() {
 		return fmt.Errorf("cannot rename read-only file %s", srcPath)
 	}
@@ -351,58 +375,71 @@ func (fs *FileSystem) Rename(srcPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
+	baseName := filepath.Base(dstPath)
+	if dstParent == nil || baseName == "." || baseName == ".." {
+		return fmt.Errorf("cannot rename to directory %s", dstPath)
+	}
+	if srcEntry.IsDir() && slices.Contains(dstParent.ancestors, srcEntry.clusterNumber()) {
+		return fmt.Errorf("cannot move directory %s into itself", srcPath)
+	}
 
+	sameParent := srcParent.cluster == nil && dstParent.cluster == nil ||
+		srcParent.cluster != nil && dstParent.cluster != nil && *srcParent.cluster == *dstParent.cluster
+	sameEntry := found && sameParent && srcEntry.hasSameName(dstEntry)
+	// Referring to the source by its current name or an alias is a no-op.
+	// A case-only rename still updates the spelling stored on disk.
+	if sameEntry && (srcEntry.LongName() == baseName || !strings.EqualFold(srcEntry.LongName(), baseName)) {
+		return nil
+	}
 	if found {
-		if dstEntry.IsDir() {
+		if !sameEntry && dstEntry.IsDir() {
 			return fmt.Errorf("cannot rename to directory %s", dstPath)
 		}
 		if dstEntry.IsReadOnly() {
 			return fmt.Errorf("cannot rename to read-only file %s", dstPath)
 		}
 
-		// remove overwritten entry and any associated clusters here
-		err = fs.removeEntryFromParentWithCluster(dstEntry, dstParent.cluster)
+		// Stage the replacement and deletion together in the destination buffer.
+		index, dirBytes, err := fs.findIndexInParentBytes(dstEntry, dstParent.cluster)
 		if err != nil {
 			return err
 		}
+		markDirectoryEntryDeleted(dirBytes, index)
+		dstParent.bytes = dirBytes
+		dstParent.entries = slices.DeleteFunc(dstParent.entries, func(entry Entry) bool {
+			return entry.hasSameName(dstEntry)
+		})
 	}
 
-	// write source entry to destination parent directory
-	baseName := filepath.Base(dstPath)
-	nRequired := fs.numDirectoryEntriesRequired(baseName)
-	startIndex, newParentDirBytes, err := fs.getAvailableDirectoryEntry(nRequired, dstParent.cluster, dstParent.bytes)
-	if err != nil {
-		return err
-	}
-
-	newShortNameBytes, ntRes := fs.createShortNameBytes(baseName, dstParent.entries)
-
-	// create new entry from src, with new name and copy over cluster number
 	newEntry := srcEntry.clone()
-	copy(newEntry.DIR_Name[:], newShortNameBytes[:])
-	newEntry.setCluster(srcEntry.clusterNumber())
-	newEntry.DIR_NTRes = ntRes
-
-	err = fs.writeEntryWithLfnToParent(baseName, &newEntry, dstParent.cluster, newParentDirBytes, startIndex)
+	newEntry.longFileName = baseName
+	newEntry.DIR_Name, newEntry.DIR_NTRes = fs.createShortNameBytes(baseName, dstParent.entries)
+	items := directoryEntryItems(&newEntry)
+	startIndex, newParentDirBytes, err := fs.getAvailableDirectoryEntry(len(items), dstParent.cluster, dstParent.bytes)
 	if err != nil {
 		return err
+	}
+
+	err = fs.writeEntriesToParent(items, dstParent.cluster, newParentDirBytes, startIndex)
+	if err != nil {
+		return err
+	}
+	if sameEntry {
+		return nil
 	}
 
 	// if dir, update ".." to point to new parent
-	if newEntry.IsDir() {
+	if newEntry.IsDir() && !sameParent {
 		cluster := newEntry.clusterNumber()
 		_, dotDot := getDotNames()
-		index, dirBytes, err := fs.findIndexInParentBytes(dotDot, &cluster)
+		parentEntry := Entry{fatDirectoryEntry: fatDirectoryEntry{DIR_Name: dotDot}}
+		index, dirBytes, err := fs.findIndexInParentBytes(&parentEntry, &cluster)
 		if err != nil {
 			return err
 		}
 
 		entry := fatDirectoryEntryFromBytes(dirBytes[index : index+FatDirectoryEntrySize])
-		if dstParent.cluster == nil {
-			entry.setCluster(0)
-		} else {
-			entry.setCluster(*dstParent.cluster)
-		}
+		entry.setCluster(fs.dotDotCluster(dstParent.cluster))
 
 		err = fs.writeEntriesToParent(
 			[]to32Bytes{&entry},
@@ -415,12 +452,17 @@ func (fs *FileSystem) Rename(srcPath, dstPath string) error {
 		}
 	}
 
-	// remove source entry from source parent directory
-	return fs.removeEntryFromParent(srcEntry, srcParent.cluster)
+	if err := fs.removeEntryFromParent(srcEntry, srcParent.cluster); err != nil {
+		return err
+	}
+	if found && dstEntry.clusterNumber() != 0 && dstEntry.clusterNumber() != srcEntry.clusterNumber() {
+		return fs.deleteClusterChain(dstEntry.clusterNumber())
+	}
+	return nil
 }
 
 func (fs *FileSystem) GetVolumeId() (string, error) {
-	dirBytes, err := fs.getRootDirectoryBytes(fs)
+	dirBytes, err := fs.getRootDirectoryBytes()
 	if err != nil {
 		return "", err
 	}

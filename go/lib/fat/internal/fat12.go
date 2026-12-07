@@ -25,7 +25,7 @@ func NewFat12Table(fatBytes []byte) FatTable {
 	}
 
 	return NewFatTable(fatId, eoc, maxCluster, clusters, func(fs *FileSystem, cluster, target uint32) error {
-		for i := range uint32(fs.BootSector.BPB_NumFATs) {
+		for i, end := fs.fatIndices(); i < end; i++ {
 			offset := fs.GetFatSectorOffset(i)
 			clusterOffset := cluster + (cluster / 2)
 			toWrite := make([]byte, 3)

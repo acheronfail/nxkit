@@ -1,7 +1,9 @@
 package internal
 
 import (
+	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -31,16 +33,16 @@ func (f *fatFile) ReadAt(p []byte, off int64) (n int, err error) {
 	if !canRead {
 		return 0, os.ErrPermission
 	}
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 
 	fileSize := int64(f.DIR_FileSize)
-
-	// if file size is zero, then this file has no cluster chain so read nothing
-	if fileSize == 0 {
-		if len(p) > 0 {
-			return 0, io.EOF
-		}
-
-		return 0, nil
+	if off >= fileSize {
+		return 0, io.EOF
 	}
 
 	// if size non-zero, then find cluster chain and read from it
@@ -49,15 +51,17 @@ func (f *fatFile) ReadAt(p []byte, off int64) (n int, err error) {
 		return 0, err
 	}
 
-	// though we have allocated more space than the current file size, we don't
-	// allow reading beyond the file contents itself
-	if off >= int64(fileSize) {
-		return 0, io.EOF
+	available := min(fileSize, int64(len(bytes)))
+	if off >= available {
+		return 0, io.ErrUnexpectedEOF
 	}
 
-	end := min(off+int64(len(p)), int64(fileSize))
+	end := off + min(int64(len(p)), available-off)
 	n = copy(p, bytes[off:end])
 	if len(p) > n {
+		if available < fileSize {
+			return n, io.ErrUnexpectedEOF
+		}
 		return n, io.EOF
 	}
 
@@ -74,12 +78,17 @@ func (f *fatFile) WriteAt(p []byte, off int64) (n int, err error) {
 		return 0, os.ErrPermission
 	}
 
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
 	writeLen := int64(len(p))
-	totalLen := writeLen + off
-
 	if writeLen == 0 {
 		return 0, nil
 	}
+	if off > math.MaxUint32-writeLen {
+		return 0, fmt.Errorf("write exceeds the FAT file size limit: %w", os.ErrInvalid)
+	}
+	totalLen := writeLen + off
 
 	// allocate cluster if file is empty
 	if f.clusterNumber() == 0 {
@@ -98,7 +107,7 @@ func (f *fatFile) WriteAt(p []byte, off int64) (n int, err error) {
 	}
 
 	// extend cluster chain if current doesn't have enough space
-	if len(clusterBytes) < int(totalLen) {
+	if int64(len(clusterBytes)) < totalLen {
 		err = f.fs.extendClusterChain(cluster, totalLen)
 		if err != nil {
 			return 0, err
@@ -110,6 +119,9 @@ func (f *fatFile) WriteAt(p []byte, off int64) (n int, err error) {
 		}
 	}
 
+	if off > f.Size() {
+		clear(clusterBytes[f.Size():off])
+	}
 	// write data into cluster's bytes
 	n = copy(clusterBytes[off:off+writeLen], p)
 
@@ -120,7 +132,7 @@ func (f *fatFile) WriteAt(p []byte, off int64) (n int, err error) {
 	}
 
 	// update file size
-	f.DIR_FileSize = uint32(totalLen)
+	f.DIR_FileSize = uint32(max(f.Size(), totalLen))
 
 	// write file entry back to parent
 	err = f.writeEntryToParent()
@@ -132,7 +144,7 @@ func (f *fatFile) WriteAt(p []byte, off int64) (n int, err error) {
 }
 
 func (f *fatFile) writeEntryToParent() error {
-	index, parentDirBytes, err := f.fs.findIndexInParentBytes(f.Entry.DIR_Name, f.parentDirCluster)
+	index, parentDirBytes, err := f.fs.findIndexInParentBytes(&f.Entry, f.parentDirCluster)
 	if err != nil {
 		return err
 	}

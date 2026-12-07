@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"testing"
 
 	"github.com/acheronfail/nxkit/lib/fat/boot_sector"
 )
@@ -42,6 +43,19 @@ func GetFatDiskVolumeId() string {
 
 func GetFatDiskImagePath() string {
 	return diskImagePath
+}
+
+func CopyFatDiskImage(t *testing.T) string {
+	t.Helper()
+	image, err := os.ReadFile(GetFatDiskImagePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "disk.img")
+	if err := os.WriteFile(path, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func GetFatType() boot_sector.FatType {

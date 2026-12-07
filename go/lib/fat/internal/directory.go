@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/acheronfail/nxkit/lib/utils"
 )
 
 const (
@@ -134,7 +132,7 @@ func (d *Entry) ShortName() string {
 	}
 
 	bdyBytes := bytes.TrimRight(nameBytes[:8], " ")
-	extBytes := bytes.TrimRight(bdyBytes[8:11], " ")
+	extBytes := bytes.TrimRight(nameBytes[8:11], " ")
 
 	if d.DIR_NTRes&0x08 == 0x08 {
 		bdyBytes = bytes.ToLower(bdyBytes)
@@ -157,6 +155,10 @@ func (d *Entry) LongName() string {
 	}
 
 	return d.ShortName()
+}
+
+func (d *Entry) hasSameName(other *Entry) bool {
+	return d.DIR_Name == other.DIR_Name && d.LongName() == other.LongName()
 }
 
 func (d *fatDirectoryEntry) IsReadOnly() bool {
@@ -359,8 +361,12 @@ func (fs *FileSystem) createShortName(desiredName string, siblingEntries []Entry
 		return value
 	}
 
-	existingNames := utils.MapSlice(siblingEntries, func(entry Entry) string { return entry.ShortName() })
-	if !lossy && !slices.Contains(existingNames, finalName) {
+	nameExists := func(name string) bool {
+		return slices.ContainsFunc(siblingEntries, func(entry Entry) bool {
+			return strings.EqualFold(entry.ShortName(), name) || strings.EqualFold(entry.LongName(), name)
+		})
+	}
+	if !lossy && !nameExists(finalName) {
 		parts := strings.SplitN(desiredName, ".", 2)
 		ntRes := uint8(0)
 		if parts[0] == strings.ToLower(body) {
@@ -386,7 +392,7 @@ func (fs *FileSystem) createShortName(desiredName string, siblingEntries []Entry
 		} else {
 			finalName = fmt.Sprintf("%s.%s", newBody, ext)
 		}
-		if !slices.Contains(existingNames, finalName) {
+		if !nameExists(finalName) {
 			break
 		}
 
@@ -402,9 +408,10 @@ func (fs *FileSystem) createShortNameBytes(desiredName string, siblingEntries []
 }
 
 type readDirResult struct {
-	entries []Entry
-	bytes   []byte
-	cluster *uint32
+	entries   []Entry
+	bytes     []byte
+	cluster   *uint32
+	ancestors []uint32
 }
 
 func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
@@ -413,14 +420,15 @@ func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
 		return nil, err
 	}
 
-	var currentEntryCluster *uint32 = nil
-	currentBytes, err := fs.getRootDirectoryBytes(fs)
+	currentEntryCluster := fs.rootDirectoryCluster()
+	var ancestors []uint32
+	currentBytes, err := fs.getRootDirectoryBytes()
 	if err != nil {
 		return nil, fmt.Errorf("could not read root directory bytes: %w", err)
 	}
 
 	for _, part := range parts {
-		if part == "" {
+		if part == "" || part == "." {
 			continue
 		}
 
@@ -437,12 +445,22 @@ func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
 
 			if entry.IsDir() {
 				clusterNumber := entry.clusterNumber()
-				currentBytes, err = fs.GetClusterChainBytes(clusterNumber)
+				if part == ".." && clusterNumber == 0 {
+					currentEntryCluster = fs.rootDirectoryCluster()
+					currentBytes, err = fs.getRootDirectoryBytes()
+				} else {
+					currentEntryCluster = &clusterNumber
+					currentBytes, err = fs.GetClusterChainBytes(clusterNumber)
+				}
 				if err != nil {
 					return nil, fmt.Errorf("could not read directory bytes: %w", err)
 				}
 
-				currentEntryCluster = &clusterNumber
+				if part == ".." && len(ancestors) > 0 {
+					ancestors = ancestors[:len(ancestors)-1]
+				} else if part != ".." {
+					ancestors = append(ancestors, clusterNumber)
+				}
 				found = true
 				break
 			} else {
@@ -451,9 +469,10 @@ func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
 		}
 
 		if !found {
-			if mkdir {
-				nRequired := fs.numDirectoryEntriesRequired(part)
-				freeIndex, newDirectoryBytes, err := fs.getAvailableDirectoryEntry(nRequired, currentEntryCluster, currentBytes)
+			if mkdir && part != ".." {
+				newEntry := fs.createNewEntry(part, asFatTime(time.Now()), 0x10, 0, currentEntries)
+				items := directoryEntryItems(newEntry)
+				freeIndex, newDirectoryBytes, err := fs.getAvailableDirectoryEntry(len(items), currentEntryCluster, currentBytes)
 				if err != nil {
 					return nil, err
 				}
@@ -463,13 +482,14 @@ func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
 					return nil, err
 				}
 
-				newDirectoryBytes, err = fs.writeDirectoryEntry(part, newDirectoryCluster, newDirectoryBytes, currentEntries, currentEntryCluster, freeIndex)
+				newDirectoryBytes, err = fs.writeDirectoryEntry(newEntry, items, newDirectoryCluster, newDirectoryBytes, currentEntryCluster, freeIndex)
 				if err != nil {
 					return nil, fmt.Errorf("could not write directory entry: %w", err)
 				}
 
 				currentBytes = newDirectoryBytes
 				currentEntryCluster = &newDirectoryCluster
+				ancestors = append(ancestors, newDirectoryCluster)
 			} else {
 				return nil, fmt.Errorf("no such file or directory %s", path)
 			}
@@ -482,8 +502,9 @@ func (fs *FileSystem) readDir(path string, mkdir bool) (*readDirResult, error) {
 	}
 
 	return &readDirResult{
-		entries: entries,
-		bytes:   currentBytes,
-		cluster: currentEntryCluster,
+		entries:   entries,
+		bytes:     currentBytes,
+		cluster:   currentEntryCluster,
+		ancestors: ancestors,
 	}, nil
 }

@@ -72,7 +72,6 @@ func Open(backend backend.Storage, offset int64) (fat.FileSystem, error) {
 		offset,
 		boot_sector.Fat32,
 		internal.NewFat32Table,
-		internal.GetRootDirectoryBytesFromCluster(2),
 	)
 	if err != nil {
 		return nil, err

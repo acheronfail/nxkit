@@ -37,9 +37,33 @@ func (fs *FileSystem) getFatSectorBytes(fatIndex uint32) ([]byte, error) {
 	return bytes, nil
 }
 
-func GetRootDirectoryBytesDedicatedArea(fs *FileSystem) ([]byte, error) {
+func (fs *FileSystem) fatIndices() (start, end uint32) {
+	if fs.mirrorFats {
+		return 0, uint32(fs.BootSector.BPB_NumFATs)
+	}
+	return fs.activeFat, fs.activeFat + 1
+}
+
+func (fs *FileSystem) rootDirectoryCluster() *uint32 {
+	if fs.BootSector.Fat32 != nil {
+		return &fs.BootSector.Fat32.BPB_RootClus
+	}
+	return nil
+}
+
+func (fs *FileSystem) dotDotCluster(parent *uint32) uint32 {
+	if parent == nil || (fs.BootSector.Fat32 != nil && *parent == fs.BootSector.Fat32.BPB_RootClus) {
+		return 0
+	}
+	return *parent
+}
+
+func (fs *FileSystem) getRootDirectoryBytes() ([]byte, error) {
+	if cluster := fs.rootDirectoryCluster(); cluster != nil {
+		return fs.GetClusterChainBytes(*cluster)
+	}
 	start := fs.sectorOffset(fs.RootDirectorySectorStart)
-	rootDirSize := fs.BootSector.BPB_RootEntCnt * FatDirectoryEntrySize
+	rootDirSize := int(fs.BootSector.BPB_RootEntCnt) * FatDirectoryEntrySize
 	b := make([]byte, rootDirSize)
 	_, err := fs.Backend.ReadAt(b, start)
 	if err != nil {
@@ -47,10 +71,4 @@ func GetRootDirectoryBytesDedicatedArea(fs *FileSystem) ([]byte, error) {
 	}
 
 	return b, nil
-}
-
-func GetRootDirectoryBytesFromCluster(cluster uint32) func(fs *FileSystem) ([]byte, error) {
-	return func(fs *FileSystem) ([]byte, error) {
-		return fs.GetClusterChainBytes(cluster)
-	}
 }

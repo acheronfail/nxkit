@@ -1,7 +1,7 @@
 package internal
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -10,42 +10,16 @@ import (
 	"unicode/utf16"
 )
 
-// calculates the number of directory entries required, including the normal entry
-func (fs *FileSystem) numDirectoryEntriesRequired(name string) int {
-	// start with the normal directory entry
-	needed := 1
-
-	// http://elm-chan.org/docs/fat_e.html#lfn_suppression
-	sfn, _, ntRes := fs.createShortName(name, []Entry{})
-
-	// if we set NTRes, then we've discovered a name that can be represented
-	// with a single entry + the NTRes flag
-	if ntRes != 0 {
-		return needed
-	}
-
-	// if NTRes isn't set, and name is the same, then we only need a single entry
-	if sfn == name {
-		return needed
-	}
-
-	// otherwise we need to create LFN entries for this name
-	runes := utf16.Encode([]rune(name))
-	lfnCount := (len(runes) + 12) / 13 // round up
-	needed += lfnCount
-
-	return needed
-}
-
-// TODO: improve this - with tests - to:
-//
-//	(1) stop scanning when 0x00 is found, and
-//	(2) handle issues when near end of `dirBytes`
-func (fs *FileSystem) findAvailableDirectoryEntry(dirBytes []byte, numEntries int) (int, bool) {
+// If no run fits, return the start of the free slots at the end.
+func findAvailableDirectoryEntry(dirBytes []byte, numEntries int) (int, bool) {
 	count := 0
 	for i := 0; i < len(dirBytes); i += FatDirectoryEntrySize {
-		// 0x00 == free, 0xE5 == deleted
-		if dirBytes[i] == 0x00 || dirBytes[i] == 0xE5 {
+		if dirBytes[i] == 0x00 {
+			// The first zero marks the end of the directory.
+			count += (len(dirBytes) - i) / FatDirectoryEntrySize
+			return len(dirBytes) - count*FatDirectoryEntrySize, count >= numEntries
+		}
+		if dirBytes[i] == 0xE5 {
 			count++
 		} else {
 			count = 0
@@ -56,14 +30,14 @@ func (fs *FileSystem) findAvailableDirectoryEntry(dirBytes []byte, numEntries in
 		}
 	}
 
-	return 0, false
+	return len(dirBytes) - count*FatDirectoryEntrySize, false
 }
 
 func readDirectoryEntries(dirBytes []byte) ([]Entry, error) {
 	entries := make([]Entry, 0)
 
 	var longFileNameSum *uint8
-	longFileName := ""
+	var longFileName []uint16
 	for i := 0; i < len(dirBytes); i += FatDirectoryEntrySize {
 		if dirBytes[i] == 0x00 {
 			break
@@ -81,7 +55,7 @@ func readDirectoryEntries(dirBytes []byte) ([]Entry, error) {
 
 			// this was the first lfn entry, reset lfn
 			if lfn.LDIR_Ord&0x40 != 0 {
-				longFileName = ""
+				longFileName = nil
 				longFileNameSum = nil
 			}
 
@@ -90,7 +64,7 @@ func readDirectoryEntries(dirBytes []byte) ([]Entry, error) {
 				continue
 			}
 
-			longFileName = namePart + longFileName
+			longFileName = append(namePart, longFileName...)
 			longFileNameSum = &lfn.LDIR_Chksum
 			continue
 		}
@@ -100,11 +74,11 @@ func readDirectoryEntries(dirBytes []byte) ([]Entry, error) {
 
 		// check lfn checksum before applying it
 		if longFileNameSum != nil && calculateShortNameChecksum(fatEntry.DIR_Name[:]) == *longFileNameSum {
-			entry.longFileName = longFileName
+			entry.longFileName = string(utf16.Decode(longFileName))
 		}
 
 		// reset lfn
-		longFileName = ""
+		longFileName = nil
 		longFileNameSum = nil
 
 		if !entry.IsVolumeId() {
@@ -115,9 +89,9 @@ func readDirectoryEntries(dirBytes []byte) ([]Entry, error) {
 	return entries, nil
 }
 
-func (fs *FileSystem) findIndexInParentBytes(sfnBytes [11]byte, parentDirCluster *uint32) (i int, parentDirBytes []byte, err error) {
+func (fs *FileSystem) findIndexInParentBytes(entry *Entry, parentDirCluster *uint32) (i int, parentDirBytes []byte, err error) {
 	if parentDirCluster == nil {
-		parentDirBytes, err = fs.getRootDirectoryBytes(fs)
+		parentDirBytes, err = fs.getRootDirectoryBytes()
 	} else {
 		parentDirBytes, err = fs.GetClusterChainBytes(*parentDirCluster)
 	}
@@ -137,17 +111,43 @@ func (fs *FileSystem) findIndexInParentBytes(sfnBytes [11]byte, parentDirCluster
 		}
 
 		// check if this is the entry we are looking for
-		if bytes.Equal(parentDirBytes[i:i+11], sfnBytes[:]) {
+		if [11]byte(parentDirBytes[i:i+11]) == entry.DIR_Name {
 			// check it's not an entry with the same name as the volume id
 			if parentDirBytes[i+11]&0x08 == 0x08 {
 				continue
 			}
 
-			return i, parentDirBytes, nil
+			// Older images can contain multiple long names with the same
+			// short alias. Match the full name before editing the entry.
+			start := longNameStart(parentDirBytes, i)
+			entries, err := readDirectoryEntries(parentDirBytes[start : i+FatDirectoryEntrySize])
+			if err != nil {
+				return -1, nil, err
+			}
+			if len(entries) == 1 && entries[0].hasSameName(entry) {
+				return i, parentDirBytes, nil
+			}
 		}
 	}
 
 	return -1, nil, fmt.Errorf("entry not found in parent directory")
+}
+
+func longNameStart(dirBytes []byte, entryIndex int) int {
+	checksum := calculateShortNameChecksum(dirBytes[entryIndex:])
+	start := entryIndex
+	for start >= FatDirectoryEntrySize {
+		prev := start - FatDirectoryEntrySize
+		order := dirBytes[prev]
+		if order == 0x00 || order == 0xE5 || dirBytes[prev+11] != 0x0F || dirBytes[prev+13] != checksum {
+			break
+		}
+		start = prev
+		if order&0x40 != 0 {
+			break
+		}
+	}
+	return start
 }
 
 func (fs *FileSystem) createNewEntry(
@@ -175,20 +175,14 @@ func (fs *FileSystem) createNewEntry(
 	return &Entry{fatDirectoryEntry: newFatDirEntry, longFileName: newEntName}
 }
 
-func (fs *FileSystem) writeEntryWithLfnToParent(
-	entLongName string,
-	ent *Entry,
-	parentDirCluster *uint32,
-	parentDirBytes []byte,
-	atParentByteIndex int,
-) error {
-	items := []to32Bytes{}
-	for _, lfnEntry := range fs.createLongFileNameEntries(entLongName, calculateShortNameChecksum(ent.fatDirectoryEntry.DIR_Name[:])) {
-		items = append(items, &lfnEntry)
+func directoryEntryItems(entry *Entry) []to32Bytes {
+	var items []to32Bytes
+	if entry.longFileName != entry.ShortName() {
+		for _, lfn := range createLongFileNameEntries(entry.longFileName, calculateShortNameChecksum(entry.DIR_Name[:])) {
+			items = append(items, &lfn)
+		}
 	}
-	items = append(items, &ent.fatDirectoryEntry)
-
-	return fs.writeEntriesToParent(items, parentDirCluster, parentDirBytes, atParentByteIndex)
+	return append(items, &entry.fatDirectoryEntry)
 }
 
 type to32Bytes interface {
@@ -201,12 +195,17 @@ func (fs *FileSystem) writeEntriesToParent(
 	parentDirBytes []byte,
 	atParentByteIndex int,
 ) error {
-	// write new directory into parent's directory bytes
+	// Move the end marker if this write consumes it.
+	moveEndMarker := false
 	for i, item := range items {
 		start := atParentByteIndex + (FatDirectoryEntrySize * i)
 		end := start + FatDirectoryEntrySize
+		moveEndMarker = moveEndMarker || parentDirBytes[start] == 0x00
 		bytesToWrite := item.toBytes()
 		copy(parentDirBytes[start:end], bytesToWrite[:])
+	}
+	if end := atParentByteIndex + len(items)*FatDirectoryEntrySize; moveEndMarker && end < len(parentDirBytes) {
+		parentDirBytes[end] = 0x00
 	}
 
 	// write back to disk
@@ -235,20 +234,15 @@ func getDotNames() ([11]byte, [11]byte) {
 }
 
 func (fs *FileSystem) writeDirectoryEntry(
-	newDirName string,
+	newDirEntry *Entry,
+	items []to32Bytes,
 	newDirCluster uint32,
 	parentDirBytes []byte,
-	parentDirEntries []Entry,
 	parentDirCluster *uint32,
 	atParentByteIndex int,
 ) ([]byte, error) {
 	t := asFatTime(time.Now())
-	newDirEntry := fs.createNewEntry(newDirName, t, 0x10, newDirCluster, parentDirEntries)
-
-	err := fs.writeEntryWithLfnToParent(newDirName, newDirEntry, parentDirCluster, parentDirBytes, atParentByteIndex)
-	if err != nil {
-		return nil, err
-	}
+	newDirEntry.setCluster(newDirCluster)
 
 	// create special directory entries
 	dot, dotDot := getDotNames()
@@ -276,9 +270,7 @@ func (fs *FileSystem) writeDirectoryEntry(
 		DIR_WrtDate:      t.date,
 		DIR_FileSize:     0,
 	}
-	if parentDirCluster != nil {
-		dotDotDirEntry.setCluster(*parentDirCluster)
-	}
+	dotDotDirEntry.setCluster(fs.dotDotCluster(parentDirCluster))
 
 	// create directory bytes for the new directory
 	newDirectoryDataBytes := make([]byte, fs.BytesPerCluster)
@@ -288,8 +280,11 @@ func (fs *FileSystem) writeDirectoryEntry(
 	copy(newDirectoryDataBytes[FatDirectoryEntrySize:], dotDotBytes[:])
 
 	// write . and .. into new cluster in data region
-	_, err = fs.BackendWriter.WriteAt(newDirectoryDataBytes, fs.sectorOffset(fs.clusterToSector(newDirCluster)))
+	_, err := fs.BackendWriter.WriteAt(newDirectoryDataBytes, fs.sectorOffset(fs.clusterToSector(newDirCluster)))
 	if err != nil {
+		return nil, err
+	}
+	if err := fs.writeEntriesToParent(items, parentDirCluster, parentDirBytes, atParentByteIndex); err != nil {
 		return nil, err
 	}
 
@@ -301,7 +296,7 @@ func (fs *FileSystem) getAvailableDirectoryEntry(
 	parentDirCluster *uint32,
 	parentDirBytes []byte,
 ) (int, []byte, error) {
-	freeIndex, ok := fs.findAvailableDirectoryEntry(parentDirBytes, nRequired)
+	freeIndex, ok := findAvailableDirectoryEntry(parentDirBytes, nRequired)
 	if !ok {
 		// if we're in the root directory area we can't expand on fat16
 		if parentDirCluster == nil {
@@ -313,27 +308,23 @@ func (fs *FileSystem) getAvailableDirectoryEntry(
 			return 0, nil, err
 		}
 
-		extraCluster, err := fs.allocateClusterChain(int64(nRequired * FatDirectoryEntrySize))
+		missingBytes := int64(freeIndex + nRequired*FatDirectoryEntrySize - len(parentDirBytes))
+		extraCluster, err := fs.allocateClusterChain(missingBytes)
 		if err != nil {
 			return 0, nil, err
+		}
+		extraSize := (missingBytes + fs.BytesPerCluster - 1) / fs.BytesPerCluster * fs.BytesPerCluster
+		extra := make([]byte, extraSize)
+		if err := fs.writeClusterChain(extraCluster, extra); err != nil {
+			return 0, nil, errors.Join(err, fs.deleteClusterChain(extraCluster))
 		}
 
 		// Append to the tail so the existing directory clusters stay linked.
 		err = fs.writeClusterToFats(clusters[len(clusters)-1], extraCluster)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, errors.Join(err, fs.deleteClusterChain(extraCluster))
 		}
-
-		parentDirBytes, err = fs.GetClusterChainBytes(*parentDirCluster)
-		if err != nil {
-			return 0, nil, fmt.Errorf("could not read directory bytes: %w", err)
-		}
-
-		// TODONICE: can optimise and return start of new cluster
-		freeIndex, ok = fs.findAvailableDirectoryEntry(parentDirBytes, nRequired)
-		if !ok {
-			return 0, nil, fmt.Errorf("no available space for creating directory entry")
-		}
+		parentDirBytes = append(parentDirBytes, extra...)
 	}
 
 	return freeIndex, parentDirBytes, nil
@@ -348,7 +339,7 @@ func (fs *FileSystem) findEntry(path string) (*Entry, *readDirResult, bool, erro
 		rootEntry := fs.createNewEntry(
 			"<root>",
 			asFatTime(time.Unix(0, 0)),
-			0,
+			0x10,
 			0,
 			[]Entry{},
 		)
@@ -370,34 +361,19 @@ func (fs *FileSystem) findEntry(path string) (*Entry, *readDirResult, bool, erro
 }
 
 func (fs *FileSystem) removeEntryFromParent(entry *Entry, parentDirCluster *uint32) error {
-	entryIndex, parentDirBytes, err := fs.findIndexInParentBytes(entry.DIR_Name, parentDirCluster)
+	entryIndex, parentDirBytes, err := fs.findIndexInParentBytes(entry, parentDirCluster)
 	if err != nil {
 		return err
 	}
 
-	// find all associated lfn entries
-	sfnChecksum := calculateShortNameChecksum(entry.DIR_Name[:])
-	lfnIndex := entryIndex - FatDirectoryEntrySize
-	for lfnIndex >= 0 && parentDirBytes[lfnIndex+11] == 0x0F && parentDirBytes[lfnIndex+13] == sfnChecksum {
-		parentDirBytes[lfnIndex] = 0xE5
-		lfnIndex -= FatDirectoryEntrySize
+	markDirectoryEntryDeleted(parentDirBytes, entryIndex)
+	return fs.writeEntriesToParent(nil, parentDirCluster, parentDirBytes, entryIndex)
+}
+
+func markDirectoryEntryDeleted(parentDirBytes []byte, entryIndex int) {
+	for i := longNameStart(parentDirBytes, entryIndex); i <= entryIndex; i += FatDirectoryEntrySize {
+		parentDirBytes[i] = 0xE5
 	}
-
-	// set first byte of entry to 0xE5 to mark as deleted
-	parentDirBytes[entryIndex] = 0xE5
-
-	// write back to disk
-	err = fs.writeEntriesToParent(
-		[]to32Bytes{},
-		parentDirCluster,
-		parentDirBytes,
-		entryIndex,
-	)
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
 func (fs *FileSystem) removeEntryFromParentWithCluster(entry *Entry, parentDirCluster *uint32) error {

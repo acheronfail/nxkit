@@ -73,6 +73,14 @@ func TestDirectoryAndFileBeyond4GiB(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 	want := []byte("data above the 4 GiB boundary")
+	wrappedOffset := directoryOffset + bytesPerCluster - 1<<32
+	canary := make([]byte, len(want))
+	for i := range canary {
+		canary[i] = 0xa5
+	}
+	_, err = image.WriteAt(canary, wrappedOffset)
+	require.NoError(t, err)
+
 	n, err := f.WriteAt(want, 0)
 	require.NoError(t, err)
 	require.Equal(t, len(want), n)
@@ -81,7 +89,20 @@ func TestDirectoryAndFileBeyond4GiB(t *testing.T) {
 	_, err = image.ReadAt(actual, directoryOffset+bytesPerCluster)
 	require.NoError(t, err)
 	require.Equal(t, want, actual)
-	clear(actual)
+	_, err = image.ReadAt(actual, wrappedOffset)
+	require.NoError(t, err)
+	require.Equal(t, canary, actual)
+	require.NoError(t, f.Close())
+	require.NoError(t, fs.Close())
+
+	storage, err = file.OpenFromPath(path, true)
+	require.NoError(t, err)
+	reopened, err := fat32.Open(storage, partitionOffset)
+	require.NoError(t, err)
+	defer reopened.Close()
+	f, err = reopened.OpenFile("/BIGDIR/TEST.BIN", os.O_RDONLY)
+	require.NoError(t, err)
+	defer f.Close()
 	n, err = f.ReadAt(actual, 0)
 	require.NoError(t, err)
 	require.Equal(t, len(want), n)

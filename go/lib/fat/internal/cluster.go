@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -9,46 +10,59 @@ func (fs *FileSystem) writeClusterToFats(cluster, target uint32) error {
 }
 
 func (fs *FileSystem) allocateClusterChain(bytesRequired int64) (uint32, error) {
-	nClustersAllocated := 0
-	nClustersRequired := max(1, bytesRequired/fs.BytesPerCluster)
-
-	prevCluster := fs.Table.GetEoc()
-	for cluster := uint32(2); cluster < fs.Table.GetMaxCluster(); cluster++ {
-		if fs.Table.GetClusterTarget(cluster) == 0x0000 {
-			err := fs.writeClusterToFats(cluster, prevCluster)
-			if err != nil {
-				return 0, err
-			}
-
-			nClustersAllocated++
-			if nClustersAllocated == int(nClustersRequired) {
-				return cluster, nil
-			}
-
-			prevCluster = cluster
-		}
+	nClustersRequired := max(1, (bytesRequired+fs.BytesPerCluster-1)/fs.BytesPerCluster)
+	if nClustersRequired > int64(fs.Table.GetMaxCluster())-2 {
+		return 0, fmt.Errorf("no available clusters")
 	}
 
-	return 0, fmt.Errorf("no available clusters")
+	// Find enough free clusters before changing either FAT copy.
+	var free []uint32
+	for cluster := uint32(2); cluster < fs.Table.GetMaxCluster(); cluster++ {
+		if fs.Table.GetClusterTarget(cluster) == 0x0000 {
+			free = append(free, cluster)
+			if int64(len(free)) == nClustersRequired {
+				break
+			}
+		}
+	}
+	if int64(len(free)) != nClustersRequired {
+		return 0, fmt.Errorf("no available clusters")
+	}
+
+	target := fs.Table.GetEoc()
+	for i := len(free) - 1; i >= 0; i-- {
+		cluster := free[i]
+		if err := fs.writeClusterToFats(cluster, target); err != nil {
+			for _, allocated := range free[i+1:] {
+				if cleanupErr := fs.writeClusterToFats(allocated, 0); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}
+			return 0, err
+		}
+		target = cluster
+	}
+	return free[0], nil
 }
 
 func (fs *FileSystem) getClusterChain(startCluster uint32) ([]uint32, error) {
 	var clusters []uint32
+	seen := make(map[uint32]struct{})
 	currentCluster := startCluster
 	for {
+		if currentCluster < 2 || currentCluster >= fs.Table.GetMaxCluster() {
+			return nil, fmt.Errorf("cluster number out of range: %d", currentCluster)
+		}
+		if _, ok := seen[currentCluster]; ok {
+			return nil, fmt.Errorf("cluster chain repeats cluster %d", currentCluster)
+		}
+		seen[currentCluster] = struct{}{}
 		clusters = append(clusters, currentCluster)
 		nextCluster := fs.Table.GetClusterTarget(currentCluster)
 
 		if fs.Table.IsEoc(nextCluster) {
 			break
 		}
-		if nextCluster < 2 {
-			return nil, fmt.Errorf("invalid cluster number: %d", nextCluster)
-		}
-		if nextCluster > fs.Table.GetMaxCluster() {
-			return nil, fmt.Errorf("cluster number out of range: %d", nextCluster)
-		}
-
 		currentCluster = nextCluster
 	}
 
@@ -113,39 +127,20 @@ func (fs *FileSystem) deleteClusterChain(clusterStart uint32) error {
 func (fs *FileSystem) extendClusterChain(clusterStart uint32, totalBytesNeeded int64) error {
 	clusterChain, err := fs.getClusterChain(clusterStart)
 	if err != nil {
+		return err
+	}
+
+	extraBytes := totalBytesNeeded - int64(len(clusterChain))*fs.BytesPerCluster
+	if extraBytes <= 0 {
 		return nil
 	}
 
-	totalClustersNeeded := max(1, totalBytesNeeded/fs.BytesPerCluster)
-	if totalBytesNeeded%fs.BytesPerCluster > 0 {
-		totalClustersNeeded++
+	extraCluster, err := fs.allocateClusterChain(extraBytes)
+	if err != nil {
+		return err
 	}
-
-	nClustersToAllocate := totalClustersNeeded - int64(len(clusterChain))
-
-	if nClustersToAllocate == 0 {
-		return nil
-	}
-
-	prevCluster := clusterChain[len(clusterChain)-1]
-	for cluster := uint32(2); cluster < fs.Table.GetMaxCluster(); cluster++ {
-		if fs.Table.GetClusterTarget(cluster) == 0x0000 {
-			err := fs.writeClusterToFats(prevCluster, cluster)
-			if err != nil {
-				return err
-			}
-			err = fs.writeClusterToFats(cluster, fs.Table.GetEoc())
-			if err != nil {
-				return err
-			}
-
-			nClustersToAllocate--
-			prevCluster = cluster
-
-			if nClustersToAllocate == 0 {
-				break
-			}
-		}
+	if err := fs.writeClusterToFats(clusterChain[len(clusterChain)-1], extraCluster); err != nil {
+		return errors.Join(err, fs.deleteClusterChain(extraCluster))
 	}
 
 	return nil

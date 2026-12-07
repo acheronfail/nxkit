@@ -20,22 +20,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func openFixture(t *testing.T, path string, readOnly bool) fat.FileSystem {
+	t.Helper()
+	backend, err := file.OpenFromPath(path, readOnly)
+	require.NoError(t, err)
+	return getFatFsAtOffset(t, backend, 0)
+}
+
 func GetFatDiskFs(t *testing.T) fat.FileSystem {
-	backend, err := file.OpenFromPath(testdata.GetFatDiskImagePath(), false)
-	assert.Nil(t, err)
-
-	var fs fat.FileSystem
-	switch testdata.TestFatType {
-	case 12:
-		fs, err = fat12.Open(backend, 0)
-	case 16:
-		fs, err = fat16.Open(backend, 0)
-	case 32:
-		fs, err = fat32.Open(backend, 0)
-	}
-	assert.Nil(t, err)
-
-	return fs
+	t.Helper()
+	return openFixture(t, testdata.CopyFatDiskImage(t), false)
 }
 
 func getFatFsAtOffset(t *testing.T, backend fatbackend.Storage, offset int64) fat.FileSystem {
@@ -51,7 +45,8 @@ func getFatFsAtOffset(t *testing.T, backend fatbackend.Storage, offset int64) fa
 	case 32:
 		fs, err = fat32.Open(backend, offset)
 	}
-	assert.Nil(t, err)
+	require.NoError(t, err)
+	require.NotNil(t, fs)
 
 	return fs
 }
@@ -111,38 +106,41 @@ func TestWriteWithBackendOffset(t *testing.T) {
 }
 
 func TestDirectoryKeepsEntriesAfterSecondExpansion(t *testing.T) {
-	image, err := os.ReadFile(testdata.GetFatDiskImagePath())
-	require.NoError(t, err)
-	diskPath := filepath.Join(t.TempDir(), "directory-growth.img")
-	require.NoError(t, os.WriteFile(diskPath, image, 0o600))
-
-	backend, err := file.OpenFromPath(diskPath, false)
-	require.NoError(t, err)
-	fs := getFatFsAtOffset(t, backend, 0)
-	defer fs.Close()
+	diskPath := testdata.CopyFatDiskImage(t)
+	fs := openFixture(t, diskPath, false)
+	t.Cleanup(func() { _ = fs.Close() })
 
 	const directory = "/write/EXPAND"
 	const entrySize = 32
 	require.NoError(t, fs.Mkdir(directory))
 	entriesPerCluster := int(fs.Info()["bytesPerCluster"].(int64)) / entrySize
-	// Fill two clusters, including the dot entries, then force a third cluster.
+	// Leave one slot at the end of the second cluster so the long name
+	// crosses into the third cluster.
 	want := []string{".", ".."}
-	for i := range 2*entriesPerCluster - len(want) + 1 {
+	for i := range 2*entriesPerCluster - len(want) - 1 {
 		name := fmt.Sprintf("F%07d.TXT", i)
 		created, err := fs.OpenFile(directory+"/"+name, os.O_CREATE|os.O_RDWR)
 		require.NoError(t, err)
+		if i == entriesPerCluster-2 {
+			_, err = created.WriteAt([]byte("second cluster"), 0)
+			require.NoError(t, err)
+		}
 		require.NoError(t, created.Close())
 		want = append(want, name)
 	}
+	const longName = "crossing the cluster boundary.txt"
+	created, err := fs.OpenFile(directory+"/"+longName, os.O_CREATE|os.O_RDWR)
+	require.NoError(t, err)
+	require.NoError(t, created.Close())
+	want = append(want, longName)
 	require.NoError(t, fs.Close())
 
-	backend, err = file.OpenFromPath(diskPath, true)
-	require.NoError(t, err)
-	reopened := getFatFsAtOffset(t, backend, 0)
+	reopened := openFixture(t, diskPath, true)
 	defer reopened.Close()
 	entries, err := reopened.ReadDir(directory)
 	require.NoError(t, err)
 	require.Equal(t, want, utils.MapSlice(entries, func(entry fat.DirectoryEntry) string { return entry.LongName() }))
+	requireFileContents(t, reopened, directory+"/"+want[entriesPerCluster], []byte("second cluster"))
 }
 
 func TestReadDir(t *testing.T) {
@@ -204,7 +202,8 @@ func TestReadDir(t *testing.T) {
 }
 
 func TestMkdir(t *testing.T) {
-	fs := GetFatDiskFs(t)
+	path := testdata.CopyFatDiskImage(t)
+	fs := openFixture(t, path, false)
 	defer fs.Close()
 
 	testSingleMkdirWorked := func(fs fat.FileSystem) {
@@ -227,7 +226,8 @@ func TestMkdir(t *testing.T) {
 
 		testSingleMkdirWorked(fs)
 
-		newFs := GetFatDiskFs(t)
+		newFs := openFixture(t, path, true)
+		defer newFs.Close()
 		testSingleMkdirWorked(newFs)
 	})
 
@@ -468,7 +468,7 @@ func TestOpenFile(t *testing.T) {
 		info := fs.Info()
 		bytesPerCluster := info["bytesPerCluster"].(int64)
 
-		file, err := fs.OpenFile("/write/extend_cluster.txt", os.O_RDWR|os.O_CREATE)
+		file, err := fs.OpenFile("/write/extend_cluster.txt", os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 		assert.Nil(t, err)
 
 		toWrite := make([]byte, bytesPerCluster)
@@ -510,7 +510,6 @@ func TestOpenFile(t *testing.T) {
 		assert.Equal(t, 0, n)
 	})
 
-	// TODO: more extensive write test suite (offsets, edge cases, etc)
 }
 
 func TestStat(t *testing.T) {

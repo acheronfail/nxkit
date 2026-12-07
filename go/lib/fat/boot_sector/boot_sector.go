@@ -192,6 +192,11 @@ func NewBootSector(b []byte) (*BootSector, error) {
 	if common.BPB_FATSz16 == 0 {
 		fatsZ32 = binary.LittleEndian.Uint32(b[36:40])
 	}
+	bps, spc := common.BPB_BytsPerSec, common.BPB_SecPerClus
+	if bps < 512 || bps > 4096 || bps&(bps-1) != 0 || spc == 0 || spc&(spc-1) != 0 ||
+		common.BPB_NumFATs == 0 || (common.BPB_FATSz16 == 0 && fatsZ32 == 0) || common.clusterCount(fatsZ32) < 1 {
+		return nil, fmt.Errorf("invalid FAT volume geometry")
+	}
 
 	bs := &BootSector{BootSectorCommon: common}
 
@@ -219,7 +224,7 @@ func NewBootSector(b []byte) (*BootSector, error) {
 		copy(bs.Fat32.BS_BootCode32[:], b[90:510])
 
 		if bs.Fat32.BS_Sign != 0xAA55 {
-			return nil, fmt.Errorf("invalid boot sector signature: 0x%04X", bs.Fat.BS_Sign)
+			return nil, fmt.Errorf("invalid boot sector signature: 0x%04X", bs.Fat32.BS_Sign)
 		}
 	} else {
 		bs.Fat = &BootSectorFat{
@@ -245,34 +250,34 @@ func NewBootSector(b []byte) (*BootSector, error) {
 }
 
 func (c *BootSectorCommon) clusterCount(fatsZ32 uint32) int64 {
-	fatStartSector := uint32(c.BPB_RsvdSecCnt)
-	fatSize := uint32(c.BPB_FATSz16)
+	fatStartSector := int64(c.BPB_RsvdSecCnt)
+	fatSize := int64(c.BPB_FATSz16)
 	if fatSize == 0 {
-		fatSize = fatsZ32
+		fatSize = int64(fatsZ32)
 	}
-	fatSectorCount := fatSize * uint32(c.BPB_NumFATs)
+	fatSectorCount := fatSize * int64(c.BPB_NumFATs)
 
 	rootDirStartSector := fatStartSector + fatSectorCount
-	rootDirSectorCount := (32*uint32(c.BPB_RootEntCnt) + uint32(c.BPB_BytsPerSec) - 1) / uint32(c.BPB_BytsPerSec)
+	rootDirSectorCount := (32*int64(c.BPB_RootEntCnt) + int64(c.BPB_BytsPerSec) - 1) / int64(c.BPB_BytsPerSec)
 
-	totalSectors := uint32(c.BPB_TotSec16)
+	totalSectors := int64(c.BPB_TotSec16)
 	if totalSectors == 0 {
-		totalSectors = c.BPB_TotSec32
+		totalSectors = int64(c.BPB_TotSec32)
 	}
 
 	dataStartSector := rootDirStartSector + rootDirSectorCount
 	dataSectorCount := totalSectors - dataStartSector
 
-	return int64(dataSectorCount / uint32(c.BPB_SecPerClus))
+	return dataSectorCount / int64(c.BPB_SecPerClus)
 }
 
 // http://elm-chan.org/docs/fat_e.html#fat_determination
 func (c *BootSectorCommon) fatType(fatsZ32 uint32) FatType {
 	clusterCount := c.clusterCount(fatsZ32)
-	if clusterCount <= 4085 {
+	if clusterCount < 4085 {
 		return Fat12
 	}
-	if clusterCount <= 65525 {
+	if clusterCount < 65525 {
 		return Fat16
 	}
 
