@@ -84,8 +84,16 @@ type fileToolPane struct {
 	activate     func()
 }
 
-func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
-	pane := &fileToolPane{title: tool.title, description: tool.description}
+type fileToolSource struct {
+	label       string
+	dropHint    string
+	filters     []nativeFileFilter
+	splitFolder bool
+	route       func(*fileToolPane, string)
+}
+
+func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies) *fileToolPane {
+	pane := &fileToolPane{title: tool.title}
 	var inputPath, outputPath, outputDirectory string
 	var inputName string
 
@@ -128,7 +136,7 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 	keep.Hidden = tool.inPlace == ""
 	originals := toolText(tool.inPlace)
 	controls := container.NewVBox(keep, format)
-	keyMessage := toolText("Add prod.keys in Settings to continue.")
+	keyMessage := toolText("Compression requires prod.keys.")
 
 	run := widget.NewButton(tool.runText, nil)
 	run.Importance = widget.HighImportance
@@ -138,25 +146,37 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 	clear := widget.NewButton("Clear", nil)
 	clear.Importance = widget.LowImportance
 
-	details := container.NewVBox(toolHeading("File details"), container.New(layout.NewFormLayout(),
+	var changeDestination *widget.Button
+	var folderField fyne.CanvasObject = folder
+	if tool.customDestination && deps.chooseFolder != nil {
+		changeDestination = widget.NewButton("Change output folder…", nil)
+		changeDestination.Importance = widget.LowImportance
+		folderField = container.NewBorder(nil, nil, nil, changeDestination, folder)
+	}
+	details := container.NewVBox(container.New(layout.NewFormLayout(),
 		widget.NewLabel("Input"), input,
 		widget.NewLabel(tool.outputLabel), output,
-		folderLabel, folder,
+		folderLabel, folderField,
 	))
+	if tool.outputNote != "" {
+		details.Add(toolText(tool.outputNote))
+	}
 	options := container.NewVBox(widget.NewSeparator(), controls, originals)
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, reveal, clear)
-	dropHint := toolHeading("Drop a file here")
-	if tool.mergeFolder || tool.splitInput {
-		dropHint.SetText("Drop the first part or a folder containing 00")
-		if tool.splitInput {
-			dropHint.SetText("Drop an image, first part, or split folder")
-		}
-	}
+	dropHint := toolHeading(source.dropHint)
+	chooseText := "Choose " + source.label + "…"
+	changeText := "Choose another " + source.label + "…"
 
-	var choose, chooseFolder, changeDestination, openSettings *widget.Button
+	var choose, chooseFolder *widget.Button
 	var picker *fyne.Container
 	var body *fyne.Container
 	var formOrder, feedbackOrder []fyne.CanvasObject
+	var keysHelp fyne.CanvasObject = keyMessage
+	if tool.needsKeys && deps.openSettings != nil {
+		openSettings := widget.NewButton("Open Settings", deps.openSettings)
+		openSettings.Importance = widget.HighImportance
+		keysHelp = container.NewBorder(nil, nil, nil, openSettings, keyMessage)
+	}
 	currentlyHasKeys := func() bool { return state != nil && state.Keys != nil }
 	needsNewInput := func() bool {
 		job := pane.job
@@ -167,20 +187,17 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 		running := job.running()
 		completed := job != nil && job.phase == toolComplete
 		hasSelection := inputPath != ""
-		missingKeys := tool.needsKeys && !currentlyHasKeys()
+		missingKeys := hasSelection && tool.needsKeys && !currentlyHasKeys()
 		formEditable := !running && !completed && !needsNewInput()
 		showOriginals := !completed && !needsNewInput() && tool.inPlace != "" && !keep.Checked
 		showControls := formEditable && (tool.archive || tool.inPlace != "")
 		setToolVisible(originals, showOriginals)
 		setToolVisible(controls, showControls)
 		setToolVisible(options, hasSelection && (showControls || showOriginals))
-		setToolVisible(keyMessage, missingKeys && !running && !completed)
-		setToolVisible(picker, !running)
+		setToolVisible(keysHelp, missingKeys && !running && !completed)
+		canChoose := !running || source.route != nil
+		setToolVisible(picker, canChoose)
 		setToolVisible(dropHint, !hasSelection)
-		setToolVisible(choose, !missingKeys)
-		if openSettings != nil {
-			setToolVisible(openSettings, missingKeys && !running && !completed)
-		}
 		setToolVisible(details, hasSelection)
 		setToolVisible(actions, hasSelection)
 		setToolVisible(feedback, status.Visible() || progressArea.Visible() || message.Visible())
@@ -193,15 +210,13 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 			folderText = "Saved in"
 		}
 		folderLabel.SetText(folderText)
-		chooseText := tool.chooseText
-		if hasSelection {
-			chooseText = "Change" + tool.chooseText[len("Choose"):]
-		}
-		choose.SetText(chooseText)
+		buttonText := chooseText
 		chooseImportance := widget.HighImportance
 		if hasSelection {
+			buttonText = changeText
 			chooseImportance = widget.MediumImportance
 		}
+		choose.SetText(buttonText)
 		if choose.Importance != chooseImportance {
 			choose.Importance = chooseImportance
 			choose.Refresh()
@@ -211,16 +226,16 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 			clearText = "Start over"
 		}
 		clear.SetText(clearText)
-		setToolEnabled(choose, !running && !missingKeys)
+		setToolEnabled(choose, canChoose)
 		if chooseFolder != nil {
-			setToolEnabled(chooseFolder, !running)
+			setToolEnabled(chooseFolder, canChoose)
 		}
 		if changeDestination != nil {
 			setToolVisible(changeDestination, hasSelection && formEditable)
 		}
 		setToolEnabled(archive, formEditable)
 		setToolEnabled(keep, formEditable)
-		setToolEnabled(run, hasSelection && outputPath != "" && !missingKeys)
+		setToolEnabled(run, formEditable && hasSelection && outputPath != "" && !missingKeys)
 		setToolEnabled(stop, running && job.phase != toolCanceling)
 		importance := widget.HighImportance
 		if !keep.Checked {
@@ -292,16 +307,20 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 		updateOutput()
 	}
 
-	choose = widget.NewButtonWithIcon(tool.chooseText, theme.FileIcon(), func() { deps.chooseFile(tool.chooseText, tool.filters, pick) })
+	chooseInput := pick
+	if source.route != nil {
+		chooseInput = func(path string) { source.route(pane, path) }
+	}
+	choose = widget.NewButtonWithIcon(chooseText, theme.FileIcon(), func() { deps.chooseFile(chooseText, source.filters, chooseInput) })
 	picker = container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose)
-	if tool.mergeFolder || tool.splitInput {
-		chooseFolder = widget.NewButtonWithIcon("Choose folder…", theme.FolderOpenIcon(), func() {
-			deps.chooseFolder("Choose a folder containing 00", pick)
+	if source.splitFolder && deps.chooseFolder != nil {
+		chooseFolder = widget.NewButtonWithIcon("Choose split folder…", theme.FolderOpenIcon(), func() {
+			deps.chooseFolder("Choose a folder containing 00", chooseInput)
 		})
 		picker.Add(chooseFolder)
 	}
-	if tool.customDestination && deps.chooseFolder != nil {
-		changeDestination = widget.NewButton("Change output folder…", func() {
+	if changeDestination != nil {
+		changeDestination.OnTapped = func() {
 			selected := inputPath
 			deps.chooseFolder("Choose an output folder", func(directory string) {
 				if directory != "" && inputPath == selected && !pane.job.running() && (pane.job == nil || pane.job.phase != toolComplete) {
@@ -309,15 +328,8 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 					updateOutput()
 				}
 			})
-		})
-		details.Add(changeDestination)
+		}
 	}
-	if tool.needsKeys && deps.openSettings != nil {
-		openSettings = widget.NewButton("Open Settings", deps.openSettings)
-		openSettings.Importance = widget.HighImportance
-		picker.Add(openSettings)
-	}
-
 	archive.OnChanged = func(bool) {
 		if inputPath != "" && !pane.job.running() {
 			pane.job = nil
@@ -468,7 +480,8 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 		start()
 	}
 
-	inputPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, keyMessage, picker))
+	inputContent := container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, picker, keysHelp)
+	inputPanel := newSectionPanel(inputContent)
 	formOrder = []fyne.CanvasObject{inputPanel, options, feedback, actions}
 	feedbackOrder = []fyne.CanvasObject{feedback, actions, inputPanel, options}
 	body = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), formOrder...)

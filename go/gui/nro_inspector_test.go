@@ -81,7 +81,7 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 		}
 	})
 	require.NotNil(t, list)
-	tap("Split file")
+	tap("Split & rejoin")
 	tap("Inspect NRO")
 	requireTabLabel(t, tab, "/")
 	list.Select(0)
@@ -105,7 +105,7 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 	requireTabLabel(t, tab, "/assets")
 	tap("App details")
 	requireTabLabel(t, tab, "Example Homebrew")
-	tap("Split file")
+	tap("Split & rejoin")
 	inspect := findVisibleButtonByText(t, tab, "Inspect NRO")
 	position := fyne.CurrentApp().Driver().AbsolutePositionForObject(inspect).
 		Add(fyne.NewPos(inspect.Size().Width/2, inspect.Size().Height/2))

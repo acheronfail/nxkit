@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/keys"
@@ -62,7 +63,8 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	v.list = widget.NewList(
 		func() int { return len(v.visible) },
 		func() fyne.CanvasObject {
-			return container.NewBorder(nil, nil, nil, widget.NewLabel(""), newPathLabel(""))
+			size := widget.NewLabelWithStyle("", fyne.TextAlignTrailing, fyne.TextStyle{Monospace: true})
+			return container.NewBorder(nil, nil, nil, size, newPathLabel(""))
 		},
 		func(i widget.ListItemID, row fyne.CanvasObject) {
 			objects := row.(*fyne.Container).Objects
@@ -161,8 +163,9 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			}, nil
 		})
 	}
-	choose := widget.NewButtonWithIcon("Choose a package…", theme.FileIcon(), func() {
-		deps.chooseFile("Choose a Switch package", filters, pick)
+	dropHint := toolHeading("Drop a package or split folder here")
+	choose := widget.NewButtonWithIcon("Choose package…", theme.FileIcon(), func() {
+		deps.chooseFile("Choose package…", filters, pick)
 	})
 	folder := widget.NewButtonWithIcon("Choose split folder…", theme.FolderOpenIcon(), func() {
 		deps.chooseFolder("Choose a split package folder", pick)
@@ -260,12 +263,23 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	))
 	details := container.NewVBox(newSectionPanel(container.NewVBox(header, reload, settings)), browser, verification, installButton)
 	body := container.NewVBox(
-		newSectionPanel(container.NewVBox(container.NewHBox(choose, folder), status, cancel)), details,
+		newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint,
+			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose, folder), status, cancel)), details,
 	)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = func(text string) { setStatus(text); pane.refresh() }
 	pane.refresh = func() {
 		loaded, busy := v.image != nil, pane.job.running()
+		setToolVisible(dropHint, !loaded && !busy)
+		chooseText, importance := "Choose package…", widget.HighImportance
+		if loaded {
+			chooseText, importance = "Choose another package…", widget.MediumImportance
+		}
+		if choose.Importance != importance {
+			choose.Importance = importance
+			choose.Refresh()
+		}
+		choose.SetText(chooseText)
 		setToolEnabled(choose, !busy)
 		setToolVisible(folder, deps.chooseFolder != nil)
 		setToolEnabled(folder, !busy)

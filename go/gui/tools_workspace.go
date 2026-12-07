@@ -22,44 +22,62 @@ const (
 
 type toolsPickerGroup struct {
 	heading string
-	panes   []*fileToolPane
+	items   []toolsPickerItem
+}
+
+type toolsPickerItem struct {
+	title       string
+	description fyne.CanvasObject
+	panes       []*fileToolPane
+	modes       []string
+	drop        func(*fileToolPane, string)
+}
+
+func singleToolItem(pane *fileToolPane) toolsPickerItem {
+	return toolsPickerItem{title: pane.title, description: toolText(pane.description), panes: []*fileToolPane{pane}}
 }
 
 func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
+	type activityEntry struct {
+		pane     *fileToolPane
+		link     *widget.Button
+		filename *widget.Label
+		row      *fyne.Container
+		rule     *widget.Separator
+	}
 	type toolChoice struct {
-		selection    *panelBackground
-		outline      *panelBackground
-		badge        *widget.Label
-		spinner      *widget.Activity
-		activityLink *widget.Button
-		filename     *widget.Label
-		activityRow  *fyne.Container
-		activityRule *widget.Separator
+		item      toolsPickerItem
+		pane      *fileToolPane
+		selection *panelBackground
+		outline   *panelBackground
+		badge     *widget.Label
+		spinner   *widget.Activity
+		modes     *widget.RadioGroup
+		entries   []activityEntry
 	}
-	var panes []*fileToolPane
-	for _, group := range groups {
-		panes = append(panes, group.panes...)
-	}
+
 	pickerLayout := &toolsPickerLayout{columns: 1}
 	picker := container.New(pickerLayout)
 	pickerContent := container.New(layout.NewCustomPaddedLayout(0, 0, 0, toolsPickerTrailingInset), picker)
 	pickerScroll := container.NewVScroll(pickerContent)
 	pickerPanel := newSectionPanel(pickerScroll)
-	choices := make([]toolChoice, len(panes))
-	selected := 0
+	var choices []*toolChoice
+	var selected *toolChoice
 	activityRows := container.NewVBox()
 	drawer := newSectionPanel(activityRows)
 	drawer.Hide()
-	detail := container.NewStack(panes[selected].region)
+	detail := container.NewStack()
+	modeSlot := container.NewStack()
+	modeSlot.Hide()
 	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(2, 6, 1, 8),
-		container.New(layout.NewCustomPaddedVBoxLayout(10), drawer, detail)))
+		container.New(layout.NewCustomPaddedVBoxLayout(10), drawer, modeSlot, detail)))
 	activity := widget.NewButtonWithIcon("Activity", theme.HistoryIcon(), nil)
 	activity.Hide()
 
-	title := newPageTitleSegment(panes[selected].title)
+	title := newPageTitleSegment("")
 	titleText := widget.NewRichText(title)
 	titleText.Wrapping = fyne.TextWrapWord
-	description := toolText(panes[selected].description)
+	description := container.NewStack()
 	header := container.New(layout.NewCustomPaddedVBoxLayout(6),
 		container.NewBorder(nil, nil, nil, container.NewVBox(activity), titleText),
 		description,
@@ -69,43 +87,68 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		pickerPanel, workArea)
 	content := newPaddedTabContent(workspace)
 
-	selectTool := func(index int) {
+	selectPane := func(choice *toolChoice, pane *fileToolPane) {
 		drawer.Hide()
-		if selected != index {
-			choices[selected].selection.Hide()
-			choices[selected].outline.Hide()
-			selected = index
-			choices[selected].selection.Show()
-			choices[selected].outline.Show()
-			title.Text = panes[selected].title
+		if selected != choice {
+			if selected != nil {
+				selected.selection.Hide()
+				selected.outline.Hide()
+			}
+			selected = choice
+			choice.selection.Show()
+			choice.outline.Show()
+			title.Text = choice.item.title
 			titleText.Refresh()
-			description.SetText(panes[selected].description)
-			detail.Objects = []fyne.CanvasObject{panes[selected].region}
+			description.Objects = []fyne.CanvasObject{choice.item.description}
+			modeSlot.Objects = nil
+			if choice.modes != nil {
+				modeSlot.Objects = []fyne.CanvasObject{choice.modes}
+			}
+			setToolVisible(modeSlot, choice.modes != nil)
 		}
-		panes[selected].refresh()
+		choice.pane = pane
+		detail.Objects = []fyne.CanvasObject{pane.region}
+		if choice.modes != nil {
+			for i, candidate := range choice.item.panes {
+				if candidate == pane && choice.modes.Selected != choice.item.modes[i] {
+					choice.modes.SetSelected(choice.item.modes[i])
+					break
+				}
+			}
+		}
+		pane.refresh()
 		content.Refresh()
 		scroll.ScrollToTop()
 	}
 	updateActivity := func() {
 		count := 0
 		layoutChanged := false
-		for i, pane := range panes {
-			choice := choices[i]
-			job := pane.job
-			visible := job != nil
-			running := job.running()
-			setToolVisible(choice.activityRule, visible && count > 0)
-			if visible != choice.activityRow.Visible() {
-				setToolVisible(choice.activityRow, visible)
-				layoutChanged = true
+		for _, choice := range choices {
+			active := false
+			var jobs int
+			var status string
+			for _, entry := range choice.entries {
+				job := entry.pane.job
+				visible := job != nil
+				setToolVisible(entry.rule, visible && count > 0)
+				if visible != entry.row.Visible() {
+					setToolVisible(entry.row, visible)
+					layoutChanged = true
+				}
+				if !visible {
+					continue
+				}
+				count++
+				jobs++
+				active = active || job.running()
+				status = job.activityStatus()
+				if label := entry.pane.title + " · " + status; label != entry.link.Text {
+					entry.link.SetText(label)
+				}
+				setLabel(entry.filename, job.inputName)
 			}
-			badgeVisible := visible && !running
-			if badgeVisible != choice.badge.Visible() {
-				setToolVisible(choice.badge, badgeVisible)
-				layoutChanged = true
-			}
-			if running != choice.spinner.Visible() {
-				if running {
+			if active != choice.spinner.Visible() {
+				if active {
 					choice.spinner.Show()
 					choice.spinner.Start()
 				} else {
@@ -113,19 +156,16 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 					choice.spinner.Hide()
 				}
 			}
-			if !visible {
-				continue
+			badgeVisible := jobs > 0 && !active
+			if badgeVisible != choice.badge.Visible() {
+				setToolVisible(choice.badge, badgeVisible)
+				layoutChanged = true
 			}
-			count++
-			state := job.activityStatus()
 			if badgeVisible {
-				setLabel(choice.badge, state)
-			}
-			if text := pane.title + " · " + state; text != choice.activityLink.Text {
-				choice.activityLink.SetText(text)
-			}
-			if choice.filename.Text != job.inputName {
-				choice.filename.SetText(job.inputName)
+				if jobs > 1 {
+					status = fmt.Sprintf("%d jobs", jobs)
+				}
+				setLabel(choice.badge, status)
 			}
 		}
 		text := fmt.Sprintf("Activity (%d)", count)
@@ -150,86 +190,107 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		content.Refresh()
 	}
 
-	targets := make([]*toolDropTarget, 0, len(panes))
-	addTool := func(i int, pane *fileToolPane) {
-		button := widget.NewButton(pane.title, func() { selectTool(i) })
+	dropOnChoice := func(choice *toolChoice, path string) {
+		if choice.item.drop != nil {
+			choice.item.drop(choice.pane, path)
+		} else {
+			choice.pane.drop(path)
+		}
+	}
+	var targets []*toolDropTarget
+	addTool := func(item toolsPickerItem) {
+		choice := &toolChoice{item: item, pane: item.panes[0]}
+		choices = append(choices, choice)
+		button := widget.NewButton(item.title, func() { selectPane(choice, choice.pane) })
 		button.Alignment = widget.ButtonAlignLeading
 		button.Importance = widget.LowImportance
-		selection := newPanelBackground(panelSelectionColor, "")
-		setToolVisible(selection, i == selected)
-		outline := newPanelBackground("", theme.ColorNamePrimary)
-		setToolVisible(outline, i == selected)
-		badge := widget.NewLabel("")
-		badge.Truncation = fyne.TextTruncateEllipsis
-		badge.TextStyle.Italic = true
-		badge.Hide()
-		spinner := widget.NewActivity()
-		spinner.Hide()
-		indicator := container.NewGridWrap(fyne.NewSquareSize(14), spinner)
+		choice.selection = newPanelBackground(panelSelectionColor, "")
+		choice.selection.Hide()
+		choice.outline = newPanelBackground("", theme.ColorNamePrimary)
+		choice.outline.Hide()
+		choice.badge = widget.NewLabel("")
+		choice.badge.Truncation = fyne.TextTruncateEllipsis
+		choice.badge.TextStyle.Italic = true
+		choice.badge.Hide()
+		choice.spinner = widget.NewActivity()
+		choice.spinner.Hide()
+		indicator := container.NewGridWrap(fyne.NewSquareSize(14), choice.spinner)
 		indicatorSlot := container.New(layout.NewCustomPaddedLayout(0, 0, 0, 6), container.NewCenter(indicator))
 		control := container.NewThemeOverride(button, toolsPickerButtonTheme{Theme: theme.Current()})
 		indicatorOverlay := container.NewBorder(nil, nil, nil, indicatorSlot, layout.NewSpacer())
-		item := container.NewVBox(container.NewStack(selection, control, outline, indicatorOverlay), badge)
-		picker.Add(item)
+		row := container.NewVBox(container.NewStack(choice.selection, control, choice.outline, indicatorOverlay), choice.badge)
+		picker.Add(row)
 
-		link := widget.NewButtonWithIcon(pane.title, theme.NavigateNextIcon(), func() {
-			restoreToolFocus(choices[i].activityLink, button)
-			selectTool(i)
-		})
-		link.Alignment = widget.ButtonAlignLeading
-		link.Importance = widget.LowImportance
-		filename := newPathLabel("")
-		row := container.NewBorder(nil, nil, link, nil, filename)
-		row.Hide()
-		rule := widget.NewSeparator()
-		rule.Hide()
-		activityRows.Add(rule)
-		activityRows.Add(row)
-		choices[i] = toolChoice{
-			selection: selection, outline: outline, badge: badge, spinner: spinner,
-			activityLink: link, filename: filename, activityRow: row, activityRule: rule,
+		if len(item.modes) > 0 {
+			choice.modes = widget.NewRadioGroup(item.modes, func(mode string) {
+				for i, label := range item.modes {
+					if label == mode && choice.pane != item.panes[i] {
+						selectPane(choice, item.panes[i])
+						break
+					}
+				}
+			})
+			choice.modes.Horizontal, choice.modes.Required = true, true
+			choice.modes.SetSelected(item.modes[0])
 		}
 
-		target := newToolDropTarget(item, func(path string) {
-			selectTool(i)
-			pane.drop(path)
+		for _, pane := range item.panes {
+			link := widget.NewButtonWithIcon(pane.title, theme.NavigateNextIcon(), nil)
+			link.OnTapped = func() {
+				restoreToolFocus(link, button)
+				selectPane(choice, pane)
+			}
+			link.Alignment = widget.ButtonAlignLeading
+			link.Importance = widget.LowImportance
+			filename := newPathLabel("")
+			row := container.NewBorder(nil, nil, link, nil, filename)
+			row.Hide()
+			rule := widget.NewSeparator()
+			rule.Hide()
+			activityRows.Add(rule)
+			activityRows.Add(row)
+			choice.entries = append(choice.entries, activityEntry{pane: pane, link: link, filename: filename, row: row, rule: rule})
+
+			pane.onActivity = updateActivity
+			pane.activate = func() { selectPane(choice, pane) }
+			pane.onLayout = func() {
+				if selected == choice && choice.pane == pane {
+					content.Refresh()
+				}
+			}
+			pane.showFeedback = func() {
+				if selected == choice && choice.pane == pane {
+					scroll.ScrollToTop()
+				}
+			}
+		}
+
+		target := newToolDropTarget(row, func(path string) {
+			selectPane(choice, choice.pane)
+			dropOnChoice(choice, path)
 		})
 		target.onInvalid = func(message string) {
-			selectTool(i)
-			if pane.onInvalid != nil {
-				pane.onInvalid(message)
+			selectPane(choice, choice.pane)
+			if choice.pane.onInvalid != nil {
+				choice.pane.onInvalid(message)
 			}
 		}
 		targets = append(targets, target)
-
-		pane.onActivity = updateActivity
-		pane.activate = func() { selectTool(i) }
-		pane.onLayout = func() {
-			if selected == i {
-				content.Refresh()
-			}
-		}
-		pane.showFeedback = func() {
-			if selected == i {
-				scroll.ScrollToTop()
-			}
-		}
 	}
-	index := 0
 	for i, group := range groups {
 		if i > 0 {
 			picker.Add(widget.NewSeparator())
 		}
 		picker.Add(newSectionHeading(group.heading))
-		for _, pane := range group.panes {
-			addTool(index, pane)
-			index++
+		for _, item := range group.items {
+			addTool(item)
 		}
 	}
 
-	activeTarget := newToolDropTarget(workArea, func(path string) { panes[selected].drop(path) })
+	selectPane(choices[0], choices[0].pane)
+	activeTarget := newToolDropTarget(workArea, func(path string) { dropOnChoice(selected, path) })
 	activeTarget.onInvalid = func(message string) {
-		if reject := panes[selected].onInvalid; reject != nil {
+		if reject := selected.pane.onInvalid; reject != nil {
 			reject(message)
 		}
 	}

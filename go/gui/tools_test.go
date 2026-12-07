@@ -14,6 +14,8 @@ import (
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/keys"
+	"github.com/acheronfail/nxkit/lib/nsz"
+	"github.com/acheronfail/nxkit/lib/pfs0"
 	"github.com/acheronfail/nxkit/lib/tools"
 	"github.com/stretchr/testify/require"
 )
@@ -27,16 +29,18 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 	})
 
 	tests := []struct {
-		name       string
-		toolTitle  string
-		chooseText string
-		runText    string
-		path       string
-		configure  func(*toolsTabDependencies, *blockingToolsOperation)
+		name                  string
+		toolTitle             string
+		mode                  string
+		chooseText            string
+		runText               string
+		path                  string
+		configure             func(*toolsTabDependencies, *blockingToolsOperation)
+		canChooseWhileRunning bool
 	}{
 		{
 			name:       "split",
-			toolTitle:  "Split file",
+			toolTitle:  "Split & rejoin",
 			chooseText: "Choose file…",
 			runText:    "Split",
 			path:       filepath.Join(t.TempDir(), "rawnand.bin"),
@@ -49,7 +53,8 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 		},
 		{
 			name:       "merge",
-			toolTitle:  "Rejoin file",
+			toolTitle:  "Split & rejoin",
+			mode:       "Rejoin parts",
 			chooseText: "Choose first part…",
 			runText:    "Rejoin",
 			path:       filepath.Join(t.TempDir(), "rawnand.bin.00"),
@@ -60,26 +65,30 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 			},
 		},
 		{
-			name:       "compress",
-			toolTitle:  "Compress NSP",
-			chooseText: "Choose NSP…",
-			runText:    "Compress",
-			path:       filepath.Join(t.TempDir(), "game.nsp"),
+			name:                  "compress",
+			toolTitle:             "Convert package",
+			chooseText:            "Choose package…",
+			runText:               "Compress",
+			path:                  filepath.Join(t.TempDir(), "game.nsp"),
+			canChooseWhileRunning: true,
 			configure: func(deps *toolsTabDependencies, op *blockingToolsOperation) {
-				deps.compress = func(ctx context.Context, _ string, _ keys.Keys, _ tools.ProgressFunc) (string, error) {
-					return op.run(ctx)
+				deps.compress = func(ctx context.Context, _, _ string, _ keys.Keys, _ nsz.ProgressFunc) error {
+					_, err := op.run(ctx)
+					return err
 				}
 			},
 		},
 		{
-			name:       "decompress",
-			toolTitle:  "Decompress NSZ",
-			chooseText: "Choose NSZ…",
-			runText:    "Decompress",
-			path:       filepath.Join(t.TempDir(), "game.nsz"),
+			name:                  "decompress",
+			toolTitle:             "Convert package",
+			chooseText:            "Choose package…",
+			runText:               "Decompress",
+			path:                  filepath.Join(t.TempDir(), "game.nsz"),
+			canChooseWhileRunning: true,
 			configure: func(deps *toolsTabDependencies, op *blockingToolsOperation) {
-				deps.decompress = func(ctx context.Context, _ string, _ tools.ProgressFunc) (string, error) {
-					return op.run(ctx)
+				deps.decompress = func(ctx context.Context, _, _ string, _ nsz.ProgressFunc) error {
+					_, err := op.run(ctx)
+					return err
 				}
 			},
 		},
@@ -105,6 +114,9 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 
 			tab := newToolsTab(deps).content
 			test.Tap(findVisibleButtonByText(t, tab, tt.toolTitle))
+			if tt.mode != "" {
+				selectSplitMode(t, tab, tt.mode)
+			}
 			chooseButton := findButtonByText(t, tab, tt.chooseText)
 
 			if !chooseButton.Visible() {
@@ -115,7 +127,7 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 			}
 
 			test.Tap(chooseButton)
-			if chooseButton.Disabled() || visibleButtonCountByText(tab, "Cancel") != 0 {
+			if visibleButtonCountByText(tab, "Cancel") != 0 {
 				t.Fatal("choosing an input put the tool into the running state")
 			}
 			select {
@@ -127,17 +139,18 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 			test.Tap(run)
 			waitForClosed(t, op.started, "operation to start")
 
-			if !chooseButton.Disabled() {
-				t.Fatalf("%q enabled while operation is running", tt.chooseText)
+			if !tt.canChooseWhileRunning {
+				require.True(t, chooseButton.Disabled(), "picker enabled while operation is running")
 			}
 			cancelButton := findVisibleButtonByText(t, tab, "Cancel")
 			test.Tap(cancelButton)
 			waitForClosed(t, op.canceled, "operation to be canceled")
 
 			applyUIUpdate(t, updates)
-			if chooseButton.Disabled() || visibleButtonCountByText(tab, "Cancel") != 0 {
+			if visibleButtonCountByText(tab, "Cancel") != 0 {
 				t.Fatal("picker and cancel button did not reset after cancellation")
 			}
+			require.NotNil(t, findVisibleButtonByText(t, tab, tt.runText))
 		})
 	}
 }
@@ -145,15 +158,18 @@ func TestToolsReviewInputBeforeRunningAndAllowCancel(t *testing.T) {
 func TestToolsKeepResultUntilAskedToShowOutput(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
 	path := filepath.Join(t.TempDir(), "game.nsz")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(filepath.Dir(path), "game.nsp")
-	deps := inactiveToolsTabDependencies(t)
-	updates := make(chan func(), 1)
+	_, err := pfs0.Build(path, []pfs0.BuildEntry{{Name: "readme.txt", Data: []byte("package data")}})
+	require.NoError(t, err)
+	destination := t.TempDir()
+	out := filepath.Join(destination, "game.nsp")
+	deps := defaultToolsTabDependencies()
+	updates := make(chan func(), 8)
 	deps.updateUI = func(update func()) { updates <- update }
 	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(path) }
-	deps.decompress = func(context.Context, string, tools.ProgressFunc) (string, error) { return out, nil }
+	deps.chooseFolder = func(title string, chosen func(string)) {
+		require.Equal(t, "Choose an output folder", title)
+		chosen(destination)
+	}
 	var revealed string
 	deps.reveal = func(path string) error {
 		revealed = path
@@ -161,10 +177,16 @@ func TestToolsKeepResultUntilAskedToShowOutput(t *testing.T) {
 	}
 
 	tab := newToolsTab(deps).content
-	test.Tap(findVisibleButtonByText(t, tab, "Decompress NSZ"))
-	test.Tap(findButtonByText(t, tab, "Choose NSZ…"))
+	test.Tap(findVisibleButtonByText(t, tab, "Convert package"))
+	test.Tap(findButtonByText(t, tab, "Choose package…"))
+	test.Tap(findVisibleButtonByText(t, tab, "Change output folder…"))
+	requireTabLabel(t, tab, destination)
 	test.Tap(findVisibleButtonByText(t, tab, "Decompress"))
-	applyUIUpdate(t, updates)
+	for visibleButtonCountByText(tab, "Show output") == 0 {
+		applyUIUpdate(t, updates)
+	}
+	require.FileExists(t, out)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(path), "game.nsp"))
 	if revealed != "" {
 		t.Fatalf("completion automatically opened %s", revealed)
 	}
@@ -180,17 +202,74 @@ func TestToolsCompressionUpdatesAfterAddingKeys(t *testing.T) {
 	state = &appState{}
 	t.Cleanup(func() { state = oldState })
 
-	tab := newToolsTab(inactiveToolsTabDependencies(t))
-	test.Tap(findVisibleButtonByText(t, tab.content, "Compress NSP"))
-	choose := findButtonByText(t, tab.content, "Choose NSP…")
-	if !choose.Disabled() {
-		t.Fatal("compression available with no keys")
-	}
+	deps := inactiveToolsTabDependencies(t)
+	path := filepath.Join(t.TempDir(), "game.nsp")
+	require.NoError(t, os.WriteFile(path, nil, 0o644))
+	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(path) }
+	tab := newToolsTab(deps)
+	test.Tap(findVisibleButtonByText(t, tab.content, "Convert package"))
+	test.Tap(findVisibleButtonByText(t, tab.content, "Choose package…"))
+	requireTabLabel(t, tab.content, "game.nsz")
+	requireTabLabel(t, tab.content, "Compression requires prod.keys.")
+	run := findVisibleButtonByText(t, tab.content, "Compress")
+	require.True(t, run.Disabled())
+	require.False(t, findVisibleButtonByText(t, tab.content, "Choose another package…").Disabled())
 	state.Keys = &keys.Keys{}
 	tab.refreshKeys()
-	if choose.Disabled() {
-		t.Fatal("compression unavailable after adding keys")
+	require.False(t, run.Disabled())
+}
+
+func TestToolsConversionCanReviewAnotherFormatDuringAJob(t *testing.T) {
+	useTabTestApp(t)
+	state.Keys = &keys.Keys{}
+	dir := t.TempDir()
+	packagePath := filepath.Join(dir, "package.nsp")
+	cartridge := filepath.Join(dir, "cartridge.XCI.00")
+	unsupported := filepath.Join(dir, "split-package.nsz.00")
+	for _, path := range []string{packagePath, cartridge, unsupported} {
+		require.NoError(t, os.WriteFile(path, nil, 0o644))
 	}
+
+	selected := packagePath
+	job := newBlockingToolsOperation()
+	updates := make(chan func(), 1)
+	deps := inactiveToolsTabDependencies(t)
+	deps.updateUI = func(f func()) { updates <- f }
+	deps.chooseFile = func(_ string, filters []nativeFileFilter, chosen func(string)) {
+		require.Len(t, filters, 1)
+		require.Equal(t, []string{"nsp", "nsz", "xci", "xcz", "00"}, filters[0].extensions)
+		chosen(selected)
+	}
+	deps.compress = func(ctx context.Context, _, _ string, _ keys.Keys, _ nsz.ProgressFunc) error {
+		_, err := job.run(ctx)
+		return err
+	}
+
+	tab := newToolsTab(deps)
+	defer tab.close()
+	tap := func(text string) { test.Tap(findVisibleButtonByText(t, tab.content, text)) }
+	tap("Convert package")
+	tap("Choose package…")
+	tap("Compress")
+	waitForClosed(t, job.started, "NSP compression to start")
+	selected = cartridge
+	tap("Choose another package…")
+	requireTabLabel(t, tab.content, "cartridge.XCI.00")
+	requireTabLabel(t, tab.content, "cartridge.xcz")
+	require.False(t, findVisibleButtonByText(t, tab.content, "Compress").Disabled())
+	require.Zero(t, visibleButtonCountByText(tab.content, "Cancel"))
+
+	selected = unsupported
+	tap("Choose another package…")
+	requireTabLabelContaining(t, tab.content, "first part of a split XCI or XCZ")
+	requireTabLabel(t, tab.content, "cartridge.xcz")
+
+	tap("Activity (1)")
+	tap("Compress NSP · Starting…")
+	tap("Cancel")
+	waitForClosed(t, job.canceled, "NSP compression to be canceled")
+	applyUIUpdate(t, updates)
+	requireTabLabel(t, tab.content, "Canceled")
 }
 
 func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
@@ -217,7 +296,7 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 		switch title {
 		case "Choose file…":
 			chosen(splitInput)
-		case "Choose NSZ…":
+		case "Choose package…":
 			chosen(nszInput)
 		default:
 			t.Fatalf("unexpected picker %q", title)
@@ -238,15 +317,15 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 		}
 		return tools.SplitResult{}, context.Canceled
 	}
-	deps.decompress = func(ctx context.Context, _ string, _ tools.ProgressFunc) (string, error) {
+	deps.decompress = func(ctx context.Context, _, _ string, _ nsz.ProgressFunc) error {
 		close(decompressStarted)
 		select {
 		case <-finishDecompress:
-			return output, nil
+			return nil
 		case <-testDone:
-			return "", context.Canceled
+			return context.Canceled
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		}
 	}
 	var revealed string
@@ -276,8 +355,8 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	waitForClosed(t, splitStarted, "the split to start")
 	require.Equal(t, 1, countIndicators())
 
-	tap("Decompress NSZ")
-	tap("Choose NSZ…")
+	tap("Convert package")
+	tap("Choose package…")
 	requireTabLabel(t, tab, "game.nsz")
 	tap("Decompress")
 	waitForClosed(t, decompressStarted, "decompression to start")
@@ -348,6 +427,8 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(folder, "00"), nil, 0o644))
 	replacement := filepath.Join(t.TempDir(), "replacement.00")
 	require.NoError(t, os.WriteFile(replacement, nil, 0o644))
+	packagePath := filepath.Join(t.TempDir(), "demo.NSZ")
+	require.NoError(t, os.WriteFile(packagePath, nil, 0o644))
 
 	drop := func(target fyne.CanvasObject, path string) {
 		position := fyne.CurrentApp().Driver().AbsolutePositionForObject(target)
@@ -358,18 +439,18 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		tab := newToolsTab(deps).content
 		window.SetContent(tab)
 		window.Resize(fyne.NewSize(width, 560))
-		split := findVisibleButtonByText(t, tab, "Split file")
-		merge := findVisibleButtonByText(t, tab, "Rejoin file")
-		decompress := findVisibleButtonByText(t, tab, "Decompress NSZ")
+		split := findVisibleButtonByText(t, tab, "Split & rejoin")
+		convert := findVisibleButtonByText(t, tab, "Convert package")
+		inspectNRO := findVisibleButtonByText(t, tab, "Inspect NRO")
 		driver := fyne.CurrentApp().Driver()
 		splitPosition := driver.AbsolutePositionForObject(split)
-		mergePosition := driver.AbsolutePositionForObject(merge)
+		convertPosition := driver.AbsolutePositionForObject(convert)
 		if width == 480 {
-			require.Equal(t, splitPosition.Y, mergePosition.Y)
-			require.Less(t, splitPosition.X, mergePosition.X)
+			require.Equal(t, splitPosition.Y, convertPosition.Y)
+			require.Less(t, splitPosition.X, convertPosition.X)
 		} else {
-			require.Less(t, splitPosition.Y, mergePosition.Y)
-			require.Equal(t, splitPosition.X, mergePosition.X)
+			require.Less(t, splitPosition.Y, convertPosition.Y)
+			require.Equal(t, splitPosition.X, convertPosition.X)
 		}
 		var pickerSurface *panelBackground
 		var pickerScroll *container.Scroll
@@ -386,25 +467,28 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 			}
 		})
 		require.NotNil(t, pickerSurface)
-		require.NotNil(t, headings["SPLIT & REJOIN"])
-		packageHeading := headings["APPS & PACKAGES"]
-		require.NotNil(t, packageHeading)
+		fileHeading := headings["FILES"]
+		require.NotNil(t, fileHeading)
 		require.NotNil(t, pickerScroll)
-		lastChoiceBottom := driver.AbsolutePositionForObject(decompress).Y + decompress.Size().Height
+		lastChoiceBottom := driver.AbsolutePositionForObject(inspectNRO).Y + inspectNRO.Size().Height
 		if width == 480 {
 			require.Greater(t, pickerScroll.Content.Size().Height, pickerScroll.Size().Height)
 		} else {
 			pickerBottom := driver.AbsolutePositionForObject(pickerSurface).Y + pickerSurface.Size().Height
 			require.Less(t, lastChoiceBottom, pickerBottom, "the desktop picker should enclose all tool choices")
 		}
-		require.Less(t, mergePosition.Y+merge.Size().Height, driver.AbsolutePositionForObject(packageHeading).Y,
-			"package conversion should start below the split and rejoin group")
-		drop(merge, folder)
+		drop(convert, packagePath)
+		requireTabLabel(t, tab, "demo.NSZ")
+		requireTabLabel(t, tab, "demo.nsp")
+		require.False(t, findVisibleButtonByText(t, tab, "Decompress").Disabled())
+		test.Tap(split)
+		selectSplitMode(t, tab, "Rejoin parts")
+		drop(split, folder)
 		requireTabLabel(t, tab, "pack_split.nsp")
 		requireTabLabel(t, tab, "pack_split_merged.nsp")
-		test.TapCanvas(window.Canvas(), driver.AbsolutePositionForObject(packageHeading).Add(fyne.NewPos(12, packageHeading.Size().Height/2)))
+		test.TapCanvas(window.Canvas(), driver.AbsolutePositionForObject(fileHeading).Add(fyne.NewPos(12, fileHeading.Size().Height/2)))
 		requireTabLabel(t, tab, "pack_split_merged.nsp")
-		drop(findVisibleButtonByText(t, tab, "Rejoin"), replacement)
+		drop(findVisibleButtonByText(t, tab, "Choose another first part…"), replacement)
 		requireTabLabel(t, tab, "replacement.00")
 		requireTabLabel(t, tab, "replacement")
 		require.Zero(t, visibleButtonCountByText(tab, "Cancel"))
@@ -481,9 +565,9 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original, partData)
 
-	tap("Rejoin file")
-	requireTabLabel(t, tab, "Drop the first part or a folder containing 00")
-	tap("Choose folder…")
+	selectSplitMode(t, tab, "Rejoin parts")
+	requireTabLabel(t, tab, "Drop the first part (00 or .00) or its folder")
+	tap("Choose split folder…")
 	requireTabLabel(t, tab, filepath.Base(folder))
 	requireTabLabel(t, tab, filepath.Base(merged))
 	tap("Rejoin")
@@ -499,6 +583,19 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	tap("Activity (2)")
 	tap("Split file · Complete")
 	requireTabLabel(t, tab, "File split")
+}
+
+func selectSplitMode(t *testing.T, view fyne.CanvasObject, mode string) {
+	t.Helper()
+	var modes *widget.RadioGroup
+	visitTabWidgets(view, func(object fyne.CanvasObject) {
+		if group, ok := object.(*widget.RadioGroup); ok {
+			modes = group
+		}
+	})
+	require.NotNil(t, modes)
+	modes.SetSelected(mode)
+	require.Equal(t, mode, modes.Selected)
 }
 
 type blockingToolsOperation struct {
@@ -540,11 +637,13 @@ func inactiveToolsTabDependencies(t *testing.T) toolsTabDependencies {
 		merge: func(context.Context, string, bool, tools.ProgressFunc) (string, error) {
 			return inactive()
 		},
-		compress: func(context.Context, string, keys.Keys, tools.ProgressFunc) (string, error) {
-			return inactive()
+		compress: func(context.Context, string, string, keys.Keys, nsz.ProgressFunc) error {
+			_, err := inactive()
+			return err
 		},
-		decompress: func(context.Context, string, tools.ProgressFunc) (string, error) {
-			return inactive()
+		decompress: func(context.Context, string, string, nsz.ProgressFunc) error {
+			_, err := inactive()
+			return err
 		},
 	}
 }

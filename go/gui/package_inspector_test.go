@@ -37,7 +37,7 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 	defer tab.close()
 	content := tab.content
 	test.Tap(findVisibleButtonByText(t, content, "Inspect package"))
-	test.Tap(findVisibleButtonByText(t, content, "Choose a package…"))
+	test.Tap(findVisibleButtonByText(t, content, "Choose package…"))
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, content, "NSP")
 	requireTabLabel(t, content, "2 of 2 entries")
@@ -71,7 +71,7 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 func TestCartridgeToolCanSaveToAnotherFolder(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
 	dir, destination := t.TempDir(), t.TempDir()
-	file := filepath.Join(dir, "demo.xcz")
+	folder := filepath.Join(dir, "demo.XCZ")
 	original := filepath.Join(dir, "demo.xci")
 	require.NoError(t, os.WriteFile(original, []byte("original"), 0600))
 	// Minimal XCZ with an empty secure HFS0 directory so the UI test can
@@ -86,26 +86,37 @@ func TestCartridgeToolCanSaveToAnotherFolder(t *testing.T) {
 	binary.LittleEndian.PutUint64(image[root+16+8:], 16)
 	copy(image[root+16+64:], "secure")
 	copy(image[root+88:], "HFS0")
-	require.NoError(t, os.WriteFile(file, image, 0600))
+	require.NoError(t, os.Mkdir(folder, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "00"), image[:root], 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "01"), image[root:], 0o600))
 
 	updates := make(chan func(), 8)
 	deps := inactiveToolsTabDependencies(t)
 	deps.updateUI = func(update func()) { updates <- update }
-	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(file) }
 	deps.chooseFolder = func(title string, chosen func(string)) {
-		require.Equal(t, "Choose an output folder", title)
-		chosen(destination)
+		switch title {
+		case "Choose a folder containing 00":
+			chosen(folder)
+		case "Choose an output folder":
+			chosen(destination)
+		default:
+			t.Fatalf("unexpected folder picker %q", title)
+		}
 	}
 
-	pane := newCartridgeTool(deps, false)
-	test.Tap(findVisibleButtonByText(t, pane.region, "Choose XCZ…"))
-	requireTabLabelContaining(t, pane.region, "already exists")
-	test.Tap(findVisibleButtonByText(t, pane.region, "Change output folder…"))
-	test.Tap(findVisibleButtonByText(t, pane.region, "Decompress"))
-	for pane.job.running() {
+	tab := newToolsTab(deps)
+	defer tab.close()
+	tap := func(text string) { test.Tap(findVisibleButtonByText(t, tab.content, text)) }
+	tap("Convert package")
+	tap("Choose split folder…")
+	requireTabLabel(t, tab.content, "demo.XCZ")
+	requireTabLabelContaining(t, tab.content, "already exists")
+	tap("Change output folder…")
+	tap("Decompress")
+	for visibleButtonCountByText(tab.content, "Show output") == 0 {
 		applyUIUpdate(t, updates)
 	}
-	require.Equal(t, toolComplete, pane.job.phase)
+	requireTabLabel(t, tab.content, "XCI saved")
 	result, err := packagefile.Open(filepath.Join(destination, "demo.xci"))
 	require.NoError(t, err)
 	result.Close()
