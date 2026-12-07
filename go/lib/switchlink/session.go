@@ -33,6 +33,8 @@ type Device struct {
 	Mode     string
 	FileCopy bool
 	Storage  bool
+	Artwork  bool
+	Deletion bool
 }
 
 type Job struct {
@@ -78,6 +80,7 @@ type Snapshot struct {
 	CatalogRevision uint64
 	CatalogPending  bool
 	CatalogWarning  string
+	ArtworkRevision uint64
 	Job             Job
 	Diagnostics     string
 	Storage         StorageInfo
@@ -110,6 +113,7 @@ type Session struct {
 	catalogResult  uint64
 	catalogWarning string
 	titles         []Title
+	artwork        titleArtwork
 	job            Job
 	pkg            *Package
 	storage        StorageInfo
@@ -203,6 +207,7 @@ func newSession() (*Session, *http.ServeMux, error) {
 	mux.HandleFunc("POST /v1/wifi/pair", s.wifiPair)
 	mux.HandleFunc("GET /v1/session/{token}/poll", s.withPeer(s.poll))
 	mux.HandleFunc("POST /v1/session/{token}/catalog/{revision}", s.withPeer(s.catalog))
+	mux.HandleFunc("POST /v1/session/{token}/artwork/{revision}/{title}", s.withPeer(s.reportArtwork))
 	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/status", s.withPeer(s.status))
 	mux.HandleFunc("GET /v1/session/{token}/jobs/{id}/package", s.withPeer(s.servePackage))
 	mux.HandleFunc("POST /v1/session/{token}/storage", s.withPeer(s.reportStorage))
@@ -256,7 +261,8 @@ func (s *Session) Snapshot() Snapshot {
 		Address: s.address, PairCode: s.pairCode, DiscoveryName: s.discoveryName, Paired: s.peer != "", Connected: s.connected(), Device: s.device,
 		Titles: s.titles, CatalogRevision: s.catalogResult, CatalogPending: s.catalogRequest > s.catalogResult,
 		CatalogWarning: s.catalogWarning, Job: s.job, Diagnostics: strings.Join(s.events, "\n"),
-		Storage: s.storage, Inspection: s.inspection, Folders: s.folders,
+		ArtworkRevision: s.artwork.revision,
+		Storage:         s.storage, Inspection: s.inspection, Folders: s.folders,
 	}
 }
 
@@ -309,6 +315,9 @@ func (s *Session) Cancel() {
 	if !s.job.Active() {
 		return
 	}
+	if s.job.Action == "delete" && s.job.dispatched {
+		return
+	}
 	if s.job.dispatched {
 		s.job.Canceling = true
 	} else {
@@ -359,6 +368,7 @@ func (s *Session) attachPeer(r *http.Request) {
 		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
 		Storage: r.PostFormValue("storage") == "1",
+		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
 	}
 	s.catalogRequest++
 	s.note(fmt.Sprintf("Companion %s paired on Horizon %s (%s)", s.device.Version, s.device.Firmware, s.device.Mode))
@@ -389,9 +399,12 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 	switch {
 	case s.job.State == "queued":
 		s.job.dispatched = true
-		if s.job.Action == "install" {
+		switch s.job.Action {
+		case "install":
 			fmt.Fprintf(w, "install %d %s\n%s", s.job.ID, s.job.Target, oneLine(s.job.Name, 254))
-		} else {
+		case "delete":
+			fmt.Fprintf(w, "delete %d %d %s", s.job.ID, s.catalogResult, s.job.Target)
+		default:
 			fmt.Fprintf(w, "%s %d %d\n%s", s.job.Action, s.job.ID, s.pkg.Size(), s.job.Target)
 		}
 	case s.job.Active():
@@ -402,6 +415,8 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, "inspect %d", s.inspection.Revision)
 	case s.catalogResult < s.catalogRequest:
 		fmt.Fprintf(w, "catalog %d", s.catalogRequest)
+	case len(s.artwork.pending) > 0:
+		fmt.Fprintf(w, "artwork %d %s", s.catalogResult, s.artwork.pending[len(s.artwork.pending)-1])
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -422,6 +437,7 @@ func (s *Session) catalog(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if revision <= s.catalogRequest && revision > s.catalogResult {
 		s.titles, s.catalogResult = titles, revision
+		s.artwork = titleArtwork{revision: s.artwork.revision + 1}
 		s.catalogWarning = oneLine(r.Header.Get("X-NXKit-Warning"), 240)
 		s.note(fmt.Sprintf("Received %d titles", len(titles)))
 		if s.catalogWarning != "" {
@@ -462,7 +478,7 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	switch state {
 	case "running", "complete", "partial", "failed", "canceled":
 	default:
-		http.Error(w, "Invalid install state", http.StatusBadRequest)
+		http.Error(w, "Invalid job state", http.StatusBadRequest)
 		return
 	}
 
@@ -515,7 +531,7 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 		if s.inspectPkg != nil && s.job.Action == "install" {
 			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}
 		}
-		if s.job.Action == "install" && (state == "complete" || state == "partial") {
+		if s.job.Action == "delete" || (s.job.Action == "install" && (state == "complete" || state == "partial")) {
 			s.catalogRequest++
 		}
 		if s.job.Diagnostic != "" {

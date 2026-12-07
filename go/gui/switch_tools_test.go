@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
@@ -130,4 +131,47 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	s.Connected = false
 	render()
 	checkDisabled(search, refresh, choosePackage, chooseFile, update, chooseFolder, sd, internal)
+}
+
+func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	s := switchlink.Snapshot{Transport: "USB", Connected: true, CatalogRevision: 1}
+	const id = "0100000000000000"
+	s.Titles = []switchlink.Title{{ID: id, Name: "Fixture", Contents: []switchlink.Content{{ID: id, Kind: "Base"}}}}
+	render := func() {
+		tools.snapshot = s
+		for _, update := range tools.render {
+			update(s)
+		}
+	}
+	render()
+	var list *widget.List
+	visitTabWidgets(browse.region, func(object fyne.CanvasObject) {
+		if titles, ok := object.(*widget.List); ok {
+			list = titles
+		}
+	})
+	require.NotNil(t, list)
+	row := list.CreateItem().(*fyne.Container)
+	list.UpdateItem(0, row)
+	require.NotNil(t, row.Objects[0].(*canvas.Image).Resource)
+	require.Equal(t, "Fixture  ·  "+id, row.Objects[1].(*widget.Label).Text)
+	list.Select(0)
+	requireTabLabel(t, browse.region, "Update NXKit Companion to delete installed titles.")
+
+	s.Device.Deletion = true
+	render()
+	remove := findVisibleButtonByText(t, browse.region, "Delete title…")
+	require.False(t, remove.Disabled())
+	s.Job = switchlink.Job{ID: 1, Action: "delete", Name: "Fixture", State: "queued"}
+	render()
+	require.True(t, remove.Disabled())
+	requireTabLabel(t, browse.region, "Deleting Fixture…")
+	s.Job.State = "complete"
+	s.CatalogRevision++
+	s.Titles = nil
+	render()
+	require.Equal(t, 0, list.Length())
+	requireTabLabel(t, browse.region, "Deleted Fixture.")
 }

@@ -31,7 +31,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
-constexpr const char* companionVersion = "1.8";
+constexpr const char* jpeg = "Content-Type: image/jpeg";
+constexpr const char* companionVersion = "1.9";
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
 constexpr char lastAddressBackup[] = "sdmc:/switch/nxkit/last-address.txt.bak";
@@ -64,6 +65,15 @@ bool idNumber(std::string_view value, uint64_t& number) {
 
 bool isHex(std::string_view value, size_t length) {
     return value.size() == length && value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+bool parseCatalogTitle(std::string_view value, uint64_t& revision, uint64_t& id) {
+    const auto space = value.find(' ');
+    if (space == std::string_view::npos || !idNumber(value.substr(0, space), revision)) return false;
+    const auto title = value.substr(space + 1);
+    if (title.size() != 16) return false;
+    const auto [end, error] = std::from_chars(title.data(), title.data() + title.size(), id, 16);
+    return error == std::errc{} && end == title.data() + title.size() && id != 0;
 }
 
 void lowercase(std::string& value) {
@@ -211,7 +221,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&storage=1";
+        "&filecopy=1&storage=1&artwork=1&deletion=1";
 }
 
 struct Status {
@@ -558,11 +568,40 @@ Status copyFile(SessionClient& client, const std::string& job, uint64_t size, co
     return result;
 }
 
+Status deleteTitle(uint64_t titleId) {
+    Status result;
+    result.state = "failed";
+    result.phase = "delete";
+    u64 currentProgram = 0;
+    if (R_SUCCEEDED(svcGetInfo(&currentProgram, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) &&
+        currentProgram == titleId) {
+        result.message = "Close this title and reopen NXKit Companion from another title or Album.";
+        return result;
+    }
+
+    auto rc = nsInitialize();
+    if (R_SUCCEEDED(rc)) {
+        rc = nsDeleteApplicationCompletely(titleId);
+        nsExit();
+    }
+    if (R_SUCCEEDED(rc)) {
+        result.state = "complete";
+        result.message = "Deleted installed software";
+    } else {
+        char code[24];
+        std::snprintf(code, sizeof code, "0x%08x", rc);
+        result.message = std::string("Horizon could not delete the installed software (") + code + ").";
+        result.diagnostic = result.message;
+    }
+    return result;
+}
+
 void runSession(SessionClient& http, const std::string& base, PadState& pad, const std::string& nroPath,
                 std::string lastMessage = "Use Browse installed titles or Install titles on the computer.") {
     std::string pendingResultUrl;
     Status pendingResult;
-    std::string catalogBody, catalogUrl, catalogWarning;
+    Catalog catalog;
+    uint64_t catalogRevision = 0;
     bool interrupted = false;
     auto nextPoll = Clock::now();
     Clock::time_point nextStorage{};
@@ -617,20 +656,48 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                 std::string_view action{buffer, response.length};
                 uint64_t id = 0;
                 if (action.substr(0, 8) == "catalog " && idNumber(action.substr(8), id)) {
-                    const auto url = base + "/catalog/" + std::to_string(id);
-                    if (url != catalogUrl) {
-                        auto catalog = readCatalog();
-                        catalogUrl = url;
-                        catalogBody = std::move(catalog.records);
-                        catalogWarning = catalog.warning.empty() ? std::string{} :
-                            "X-NXKit-Warning: " + catalog.warning.substr(0, 240);
+                    if (id != catalogRevision) {
+                        catalog = readCatalog();
+                        catalogRevision = id;
                     }
+                    const auto warning = "X-NXKit-Warning: " + catalog.warning.substr(0, 240);
                     std::string reply;
                     long code = 0;
-                    if (http.post(url, catalogBody, text, catalogWarning.empty() ? nullptr :
-                                  catalogWarning.c_str(), reply, code) && code == 204) {
-                        catalogUrl.clear();
-                        catalogBody.clear();
+                    if (http.post(base + "/catalog/" + std::to_string(id), catalog.records, text,
+                                  catalog.warning.empty() ? nullptr : warning.c_str(), reply, code) && code == 204) {
+                        catalog.records.clear();
+                    }
+                } else if (action.substr(0, 8) == "artwork ") {
+                    action.remove_prefix(8);
+                    uint64_t titleId = 0;
+                    if (parseCatalogTitle(action, id, titleId)) {
+                        std::string icon, reply;
+                        long code = 0;
+                        if (id == catalogRevision && std::binary_search(catalog.ids.begin(), catalog.ids.end(), titleId))
+                            icon = readTitleIcon(titleId);
+                        const auto url = base + "/artwork/" + std::to_string(id) + '/' + std::string(action.substr(action.size() - 16));
+                        if (http.post(url, icon, jpeg, nullptr, reply, code) && code == 204) {
+                            nextPoll = Clock::now();
+                            if (!interrupted) continue;
+                        }
+                    }
+                } else if (action.substr(0, 7) == "delete ") {
+                    action.remove_prefix(7);
+                    const auto space = action.find(' ');
+                    if (space != std::string_view::npos && idNumber(action.substr(0, space), id)) {
+                        uint64_t revision = 0, titleId = 0;
+                        pendingResult = {};
+                        pendingResult.state = "failed";
+                        pendingResult.phase = "delete";
+                        pendingResult.message = "Refresh the installed title list and try again.";
+                        if (parseCatalogTitle(action.substr(space + 1), revision, titleId) && revision == catalogRevision &&
+                            std::binary_search(catalog.ids.begin(), catalog.ids.end(), titleId)) {
+                            pendingResult = deleteTitle(titleId);
+                        }
+                        pendingResultUrl = base + "/jobs/" + std::to_string(id) + "/status";
+                        nextStorage = Clock::time_point{};
+                        nextPoll = Clock::now();
+                        showResult();
                     }
                 } else if (action.substr(0, 8) == "inspect " && idNumber(action.substr(8), id)) {
                     const auto url = base + "/inspect/" + std::to_string(id);

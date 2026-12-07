@@ -186,7 +186,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 	t.render = append(t.render, func(s switchlink.Snapshot) {
 		job := s.Job
 		isCopy := job.Action == "copy" || job.Action == "update"
-		visible := job.ID != 0 && fileCopy == isCopy
+		visible := job.ID != 0 && job.Action != "delete" && fileCopy == isCopy
 		wasVisible := panel.Visible()
 		if !visible {
 			if wasVisible {

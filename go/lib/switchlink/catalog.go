@@ -2,6 +2,7 @@ package switchlink
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -57,4 +58,31 @@ func validTitleID(value string) bool {
 	}
 	_, err := strconv.ParseUint(value, 16, 64)
 	return err == nil
+}
+
+// DeleteTitle queues removal of the entire installed application from the catalog shown to the user.
+func (s *Session) DeleteTitle(revision uint64, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.connected() || s.job.Active() {
+		return errors.New("connect a Switch and wait for the current operation to finish")
+	}
+	if !s.device.Deletion {
+		return errors.New("update NXKit Companion to delete titles")
+	}
+	if revision != s.catalogResult || revision != s.catalogRequest {
+		return errors.New("the installed title list changed. Select the title and try again")
+	}
+	for _, title := range s.titles {
+		if title.ID == id && len(title.Contents) != 0 {
+			name := title.Name
+			if name == "" {
+				name = title.ID
+			}
+			s.job = Job{ID: s.job.ID + 1, Action: "delete", Name: name, Target: id, State: "queued"}
+			s.note("Title deletion queued for " + id)
+			return nil
+		}
+	}
+	return errors.New("the title is no longer installed")
 }

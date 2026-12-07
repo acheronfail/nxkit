@@ -73,6 +73,8 @@ func jobLabel(action string) string {
 		return "File copy"
 	case "update":
 		return "Companion update"
+	case "delete":
+		return "Title deletion"
 	default:
 		return "Install"
 	}

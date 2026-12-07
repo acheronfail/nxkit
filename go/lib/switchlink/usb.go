@@ -159,6 +159,7 @@ func (s *Session) usbDisconnected(err error) {
 	s.peer, s.lastSeen = "", time.Time{}
 	s.device = Device{}
 	s.titles, s.catalogWarning = nil, ""
+	s.artwork = titleArtwork{revision: s.artwork.revision + 1}
 	s.catalogResult = s.catalogRequest + 1
 	s.catalogRequest = s.catalogResult
 }

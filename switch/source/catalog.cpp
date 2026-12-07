@@ -155,6 +155,7 @@ Catalog readCatalog() {
         }
         result.records += heading;
         result.records += lines;
+        result.ids.push_back(id);
         ++count;
     }
     if (controlAvailable) nsExit();
@@ -163,4 +164,15 @@ Catalog readCatalog() {
     else if (!controlAvailable)
         result.warning = "Horizon could not read title display names.";
     return result;
+}
+
+std::string readTitleIcon(uint64_t id) {
+    if (R_FAILED(nsInitialize())) return {};
+    auto control = std::make_unique<NsApplicationControlData>();
+    u64 size = 0;
+    const auto rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, id, control.get(),
+                                                sizeof *control, &size);
+    nsExit();
+    if (R_FAILED(rc) || size <= sizeof(NacpStruct) || size > sizeof *control) return {};
+    return std::string(reinterpret_cast<const char*>(control->icon), size - sizeof(NacpStruct));
 }

@@ -3,6 +3,7 @@ package gui
 import (
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -252,23 +254,90 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		title: "Browse installed titles", description: "See base titles, updates, and DLC on the connected Switch.",
 	}
 	var all, filtered []switchlink.Title
-	var revision uint64
+	var revision, artworkRevision uint64
+	var selected switchlink.Title
+	detailsHeading := toolHeading("")
 	details := toolText("")
-	details.Hide()
+	feedback := toolText("")
+	feedback.Hide()
+	updateHint := toolText("Update NXKit Companion to delete installed titles.")
+	remove := widget.NewButtonWithIcon("Delete title…", theme.DeleteIcon(), func() {
+		title, session, shownRevision := selected, t.session, revision
+		if title.ID == "" || session == nil {
+			return
+		}
+		name := title.ID
+		if title.Name != "" {
+			name = title.Name + " (" + title.ID + ")"
+		}
+		message := "Delete " + name + " from this Switch? This removes its installed updates and DLC. Your save data will be kept."
+		confirm := dialog.NewConfirm("Delete installed title?", message, func(ok bool) {
+			if !ok || t.session != session {
+				return
+			}
+			if err := session.DeleteTitle(shownRevision, title.ID); err != nil {
+				showError(err)
+				return
+			}
+			t.update()
+		}, mainWindow)
+		confirm.SetDismissText("Cancel")
+		confirm.SetConfirmText("Delete title")
+		confirm.SetConfirmImportance(widget.DangerImportance)
+		confirm.Show()
+	})
+	remove.Importance = widget.DangerImportance
+	selection := container.NewVBox(switchFieldAction(detailsHeading, remove), updateHint, details)
+	selection.Hide()
+	refreshSelection := func(s switchlink.Snapshot) {
+		visible := selected.ID != "" && s.Connected
+		changed := selection.Visible() != visible
+		setToolVisible(selection, visible)
+		setToolVisible(updateHint, !s.Device.Deletion)
+		setToolVisible(remove, s.Device.Deletion)
+		setToolEnabled(remove, visible && s.Device.Deletion && len(selected.Contents) != 0 && !s.CatalogPending && !s.Job.Active())
+		if changed && pane.onLayout != nil {
+			pane.onLayout()
+		}
+	}
+	placeholder := theme.FileApplicationIcon()
 	list := widget.NewList(
 		func() int { return len(filtered) },
-		func() fyne.CanvasObject { return newPathLabel("") },
+		func() fyne.CanvasObject {
+			icon := canvas.NewImageFromResource(placeholder)
+			icon.FillMode = canvas.ImageFillContain
+			icon.SetMinSize(fyne.NewSize(40, 40))
+			label := newPathLabel("")
+			label.Selectable = false
+			return container.New(layout.NewBorderLayout(nil, nil, icon, nil), icon, label)
+		},
 		func(id widget.ListItemID, item fyne.CanvasObject) {
 			title := filtered[id]
 			label := title.ID
 			if title.Name != "" {
 				label = title.Name + "  ·  " + label
 			}
-			item.(*widget.Label).SetText(label)
+			row := item.(*fyne.Container)
+			setLabel(row.Objects[1].(*widget.Label), label)
+			icon := row.Objects[0].(*canvas.Image)
+			var artwork image.Image
+			if t.session != nil {
+				artwork = t.session.TitleIcon(revision, title.ID)
+			}
+			resource := placeholder
+			if artwork != nil {
+				resource = nil
+			}
+			if icon.Resource != resource || (resource == nil && artwork != icon.Image) {
+				icon.Image = artwork
+				icon.Resource = resource
+				icon.Refresh()
+			}
 		},
 	)
 	list.OnSelected = func(id widget.ListItemID) {
 		title := filtered[id]
+		selected = title
 		heading := title.ID
 		if title.Name != "" {
 			heading = title.Name + " · " + heading
@@ -276,15 +345,19 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		if title.Version != "" {
 			heading += " · " + title.Version
 		}
-		lines := []string{heading}
+		setLabel(detailsHeading, heading)
+		lines := make([]string, 0, len(title.Contents))
 		for _, record := range title.Contents {
 			lines = append(lines, fmt.Sprintf("%s · %s · %s · v%d",
 				record.Kind, record.Storage, record.ID, record.Version))
 		}
 		details.SetText(strings.Join(lines, "\n"))
-		details.Show()
+		refreshSelection(t.snapshot)
 	}
-	list.OnUnselected = func(widget.ListItemID) { details.Hide() }
+	list.OnUnselected = func(widget.ListItemID) {
+		selected = switchlink.Title{}
+		refreshSelection(t.snapshot)
+	}
 
 	search := widget.NewEntry()
 	search.SetPlaceHolder("Search name or title ID")
@@ -312,7 +385,7 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	listSpace.SetMinSize(fyne.NewSize(1, 220))
 	listBody := container.NewStack(listSpace, list)
 	browser := switchControlPanel(
-		switchFieldAction(search, refresh), catalogStatus, listBody, details,
+		switchFieldAction(search, refresh), catalogStatus, listBody, feedback, selection,
 	)
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), browser)
 	pane.toolDropTarget = newToolDropTarget(body, nil)
@@ -326,17 +399,18 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 				return strings.Compare(strings.ToLower(a.Name+a.ID), strings.ToLower(b.Name+b.ID))
 			})
 			filter(search.Text)
+		} else if artworkRevision != s.ArtworkRevision {
+			list.Refresh()
 		}
+		artworkRevision = s.ArtworkRevision
 		message := fmt.Sprintf("%d installed titles", len(all))
 		if !s.Connected {
 			message = "Connect a Switch to browse installed titles."
-			if details.Visible() {
-				list.UnselectAll()
-			}
+			list.UnselectAll()
 		} else if s.CatalogPending {
 			message = "Reading installed titles…"
 			if s.Job.Active() {
-				message = "Catalog refresh will run after installation."
+				message = "Catalog refresh will run after the current operation."
 			}
 		} else if s.CatalogWarning != "" {
 			message += " · " + s.CatalogWarning
@@ -344,6 +418,31 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		setLabel(catalogStatus, message)
 		setSwitchLabelsEnabled(s.Connected, catalogStatus)
 		setToolVisible(listBody, s.Connected && revision != 0)
+		refreshSelection(s)
+
+		previousFeedback := feedback.Text
+		if job := s.Job; job.Action == "delete" {
+			_, _, feedback.Importance = switchJobState(job, s.Connected)
+			switch {
+			case job.Active() && !s.Connected:
+				setLabel(feedback, "Waiting for the Switch to confirm deletion…")
+			case job.Active():
+				setLabel(feedback, "Deleting "+job.Name+"…")
+			case job.State == "complete":
+				setLabel(feedback, "Deleted "+job.Name+".")
+			case job.State == "canceled":
+				setLabel(feedback, "Title deletion canceled.")
+			default:
+				setLabel(feedback, "Couldn’t delete "+job.Name+". "+job.Message)
+			}
+			setToolVisible(feedback, true)
+		} else if s.Transport == "" {
+			setLabel(feedback, "")
+			setToolVisible(feedback, false)
+		}
+		if feedback.Text != previousFeedback && pane.onLayout != nil {
+			pane.onLayout()
+		}
 	})
 	return pane
 }

@@ -31,7 +31,12 @@ Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
   last successful Wi-Fi connection. If the desktop address changes, edit the
   address or press **A** to discover it again.
 
-Use **Browse installed titles** to view content records. In **Install titles**,
+Use **Browse installed titles** to view each title's HOME Menu icon and see its
+base software, updates, and DLC. With Companion 1.9 or later, select a title and
+choose **Delete title** to remove all of its installed software, updates, and DLC.
+Save data is kept. NXKit refreshes the catalog after the Switch reports the result.
+
+In **Install titles**,
 choose an NSP, NSZ, XCI, XCZ, or the first part of a split package, select a
 destination, and start the install. Companion 1.8 reports free space on both
 destinations. The preflight estimates space for missing content, including the
@@ -84,8 +89,9 @@ connection endpoint. The HTTP listener binds to the selected desktop address.
 NXKit keeps a stable four-digit code for initial pairing and limits incorrect
 attempts. After that the companion authenticates with a saved credential and
 gets a fresh session token. The transport uses plain HTTP on a trusted LAN.
-The companion polls for catalog or install commands, returns catalog and job
-status, and fetches the active package using HTTP ranges. Disconnect or close NXKit to end the connection.
+The companion polls for commands, sends title artwork on request, returns catalog
+and job status, and fetches the active package using HTTP ranges. Disconnect or
+close NXKit to end the connection.
 
 USB uses the same session commands through a vendor-specific bulk interface,
 with each request and response framed on the cable. The desktop opens no
