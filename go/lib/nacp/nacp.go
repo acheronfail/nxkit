@@ -92,6 +92,19 @@ func (n *Nacp) GetAuthor() string {
 	return string(bytes.TrimRight(n.buffer[0x200:0x300], "\x00"))
 }
 
+// FirstTitleAndAuthor returns the first populated localized title and its author.
+func (n *Nacp) FirstTitleAndAuthor() (string, string) {
+	for i := range 16 {
+		entry := n.buffer[i*0x300 : (i+1)*0x300]
+		title, _, _ := bytes.Cut(entry[:0x200], []byte{0})
+		if len(title) > 0 {
+			author, _, _ := bytes.Cut(entry[0x200:], []byte{0})
+			return string(title), string(author)
+		}
+	}
+	return "", n.GetAuthor()
+}
+
 func (n *Nacp) SetAuthor(v string) {
 	buf := encodeWithSize(v, 0x100, "author")
 	for i := range 12 {

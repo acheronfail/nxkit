@@ -5,14 +5,17 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
+	"path"
 	"path/filepath"
-	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	romFsHeaderSize = 0x50
 	romFsEmptyEntry = 0xffffffff
+	maxMetadataSize = 64 << 20
 )
 
 type romFsHeader struct {
@@ -60,7 +63,7 @@ type romFsDirEntry struct {
 	name     []byte
 }
 
-func parseDirEntry(r io.Reader) (*romFsDirEntry, error) {
+func parseDirEntry(r *bytes.Reader) (*romFsDirEntry, error) {
 	var data [0x18]byte
 	if _, err := io.ReadFull(r, data[:]); err != nil {
 		return nil, fmt.Errorf("failed to read romFsDirEntry header: %w", err)
@@ -75,6 +78,9 @@ func parseDirEntry(r io.Reader) (*romFsDirEntry, error) {
 		nameSize: binary.LittleEndian.Uint32(data[0x14:0x18]),
 	}
 
+	if uint64(dirEntry.nameSize) > uint64(r.Len()) {
+		return nil, fmt.Errorf("RomFS directory name extends past its metadata table")
+	}
 	if dirEntry.nameSize > 0 {
 		dirEntry.name = make([]byte, dirEntry.nameSize)
 		if _, err := io.ReadFull(r, dirEntry.name); err != nil {
@@ -95,7 +101,7 @@ type romFsFileEntry struct {
 	name     []byte
 }
 
-func parseFileEntry(r io.Reader) (*romFsFileEntry, error) {
+func parseFileEntry(r *bytes.Reader) (*romFsFileEntry, error) {
 	var data [0x20]byte
 	if _, err := io.ReadFull(r, data[:]); err != nil {
 		return nil, fmt.Errorf("failed to read romFsFileEntry header: %w", err)
@@ -110,6 +116,9 @@ func parseFileEntry(r io.Reader) (*romFsFileEntry, error) {
 		nameSize: binary.LittleEndian.Uint32(data[0x1c:0x20]),
 	}
 
+	if uint64(fileEntry.nameSize) > uint64(r.Len()) {
+		return nil, fmt.Errorf("RomFS file name extends past its metadata table")
+	}
 	if fileEntry.nameSize > 0 {
 		fileEntry.name = make([]byte, fileEntry.nameSize)
 		if _, err := io.ReadFull(r, fileEntry.name); err != nil {
@@ -143,6 +152,7 @@ type RomFsReader interface {
 
 type RomFs struct {
 	r              RomFsReader
+	size           uint64
 	header         romFsHeader
 	directories    []byte
 	files          []byte
@@ -164,10 +174,16 @@ type visitor struct {
 }
 
 func (fs *RomFs) getFileEntry(offset uint32) (*romFsFileEntry, error) {
+	if uint64(offset) >= uint64(len(fs.files)) || offset%4 != 0 {
+		return nil, fmt.Errorf("invalid RomFS file metadata offset")
+	}
 	return parseFileEntry(bytes.NewReader(fs.files[offset:]))
 }
 
 func (fs *RomFs) getDirEntry(offset uint32) (*romFsDirEntry, error) {
+	if uint64(offset) >= uint64(len(fs.directories)) || offset%4 != 0 {
+		return nil, fmt.Errorf("invalid RomFS directory metadata offset")
+	}
 	return parseDirEntry(bytes.NewReader(fs.directories[offset:]))
 }
 
@@ -247,94 +263,123 @@ func calcPathHash(parent uint32, name string) uint32 {
 	return hash
 }
 
-func (fs *RomFs) findDir(path string) (*romFsDirEntry, uint32, error) {
-	segments := strings.Split(path, "/")
-	if len(segments) == 0 {
-		return nil, 0, fmt.Errorf("empty path")
-	}
-
-	// root
-	if !slices.ContainsFunc(segments, func(s string) bool { return s != "" }) {
-		root, err := fs.getDirEntry(0)
-		return root, 0, err
-	}
-
-	// dir root is defined as 0
-	var parentHash uint32
-
-	// walk through all but the last segment (directories)
-bucketLoop:
-	for i, name := range segments {
+func (fs *RomFs) findDir(dir string) (*romFsDirEntry, uint32, error) {
+	var parent uint32
+	for _, name := range strings.Split(strings.Trim(dir, "/"), "/") {
 		if name == "" {
 			continue
 		}
-
-		hash := calcPathHash(parentHash, name)
-		entryOffset := fs.directoryTable[hash%uint32(len(fs.directoryTable))]
-
-		// iterate through directories in bucket until we find our directory
-		for entryOffset != romFsEmptyEntry {
-			dirEntry, err := fs.getDirEntry(entryOffset)
-			if err != nil {
-				return nil, 0, err
-			}
-
-			if string(dirEntry.name) == name {
-				if i == len(segments)-1 {
-					return dirEntry, entryOffset, nil
-				}
-
-				parentHash = hash
-				continue bucketLoop
-			}
-
-			entryOffset = dirEntry.sibling
+		offset, err := fs.findChildDir(parent, name)
+		if err != nil {
+			return nil, 0, err
 		}
-
-		return nil, 0, fmt.Errorf("directory not found: %s", path)
+		parent = offset
 	}
-
-	return nil, 0, fmt.Errorf("directory not found: %s", path)
-
+	entry, err := fs.getDirEntry(parent)
+	return entry, parent, err
 }
 
-func (fs *RomFs) findFile(path string) (*romFsFileEntry, error) {
-	segments := strings.Split(path, "/")
-	if len(segments) == 0 {
-		return nil, fmt.Errorf("empty path")
+func (fs *RomFs) findChildDir(parent uint32, name string) (uint32, error) {
+	bucket := calcPathHash(parent, name) % uint32(len(fs.directoryTable))
+	seen := make(map[uint32]bool)
+	for offset := fs.directoryTable[bucket]; offset != romFsEmptyEntry; {
+		if seen[offset] {
+			return 0, fmt.Errorf("cyclic RomFS directory hash chain")
+		}
+		seen[offset] = true
+		entry, err := fs.getDirEntry(offset)
+		if err != nil {
+			return 0, err
+		}
+		if entry.parent == parent && string(entry.name) == name {
+			return offset, nil
+		}
+		offset = entry.hash
 	}
+	return 0, fmt.Errorf("directory not found: %s", name)
+}
 
-	dirPath := filepath.Join(segments[:len(segments)-1]...)
-	dirEntry, dirOffset, err := fs.findDir(dirPath)
+func (fs *RomFs) findFile(filename string) (*romFsFileEntry, error) {
+	_, parent, err := fs.findDir(path.Dir("/" + strings.TrimPrefix(filename, "/")))
 	if err != nil {
 		return nil, err
 	}
-
-	var parentHash uint32
-	if dirOffset != 0 {
-		parentHash = dirEntry.hash
-	}
-
-	// last segment in the path is the file
-	fileName := segments[len(segments)-1]
-	fileHash := calcPathHash(parentHash, fileName)
-	entryOffset := fs.fileTable[fileHash%uint32(len(fs.fileTable))]
-
-	// iterate through files in bucket until we find our file
-	for entryOffset != romFsEmptyEntry {
-		fileEntry, err := fs.getFileEntry(entryOffset)
+	name := path.Base(filename)
+	bucket := calcPathHash(parent, name) % uint32(len(fs.fileTable))
+	seen := make(map[uint32]bool)
+	for offset := fs.fileTable[bucket]; offset != romFsEmptyEntry; {
+		if seen[offset] {
+			return nil, fmt.Errorf("cyclic RomFS file hash chain")
+		}
+		seen[offset] = true
+		entry, err := fs.getFileEntry(offset)
 		if err != nil {
 			return nil, err
 		}
-
-		if fileEntry.parent == dirOffset && string(fileEntry.name) == fileName {
-			return fileEntry, nil
+		if entry.parent == parent && string(entry.name) == name {
+			return entry, nil
 		}
-
-		entryOffset = fileEntry.sibling
+		offset = entry.hash
 	}
+	return nil, fmt.Errorf("file not found: %s", filename)
+}
 
-	return nil, fmt.Errorf("file not found: %s", path)
+// Entry describes a direct child of a RomFS directory.
+type Entry struct {
+	Name  string
+	IsDir bool
+	Size  uint64
+}
+
+// ReadDir lists one directory without reading any file data.
+func (fs *RomFs) ReadDir(dir string) ([]Entry, error) {
+	directory, parent, err := fs.findDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var children []Entry
+	seen := make(map[string]bool)
+	add := func(entry Entry) error {
+		name := entry.Name
+		if name == "" || name == "." || name == ".." || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\\x00") || seen[name] {
+			return fmt.Errorf("invalid or repeated RomFS directory entry %q", name)
+		}
+		seen[name] = true
+		children = append(children, entry)
+		return nil
+	}
+	for offset := directory.child; offset != romFsEmptyEntry; {
+		entry, err := fs.getDirEntry(offset)
+		if err != nil {
+			return nil, err
+		}
+		if entry.parent != parent {
+			return nil, fmt.Errorf("invalid RomFS directory parent")
+		}
+		if err := add(Entry{Name: string(entry.name), IsDir: true}); err != nil {
+			return nil, err
+		}
+		offset = entry.sibling
+	}
+	for offset := directory.file; offset != romFsEmptyEntry; {
+		entry, err := fs.getFileEntry(offset)
+		if err != nil {
+			return nil, err
+		}
+		if entry.parent != parent || !fs.validFileData(entry) {
+			return nil, fmt.Errorf("invalid RomFS file entry %q", entry.name)
+		}
+		if err := add(Entry{Name: string(entry.name), Size: entry.size}); err != nil {
+			return nil, err
+		}
+		offset = entry.sibling
+	}
+	return children, nil
+}
+
+func (fs *RomFs) validFileData(file *romFsFileEntry) bool {
+	available := fs.size - fs.header.dataOffset
+	return file.offset <= available && file.size <= available-file.offset
 }
 
 type Stat struct {
@@ -362,6 +407,9 @@ func (fs *RomFs) OpenFile(path string) (*io.SectionReader, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !fs.validFileData(fileEntry) {
+		return nil, fmt.Errorf("RomFS file data is out of bounds")
+	}
 
 	dataStart := int64(fs.header.dataOffset + fileEntry.offset)
 	return io.NewSectionReader(fs.r, dataStart, int64(fileEntry.size)), nil
@@ -371,6 +419,34 @@ func NewRomFs(r RomFsReader) (*RomFs, error) {
 	header, err := parseHeader(r)
 	if err != nil {
 		return nil, err
+	}
+	size := uint64(math.MaxInt64)
+	if sized, ok := r.(interface{ Size() int64 }); ok {
+		if sized.Size() < romFsHeaderSize {
+			return nil, fmt.Errorf("truncated RomFS")
+		}
+		size = uint64(sized.Size())
+	}
+	if header.headerSize != romFsHeaderSize || header.dataOffset < romFsHeaderSize || header.dataOffset > size {
+		return nil, fmt.Errorf("invalid RomFS header")
+	}
+	if header.dirMetaTableSize < 0x18 || header.dirHashTableSize == 0 || header.fileHashTableSize == 0 {
+		return nil, fmt.Errorf("missing RomFS metadata tables")
+	}
+	budget := uint64(maxMetadataSize)
+	for _, table := range [...]struct{ offset, length uint64 }{
+		{header.dirMetaTableOffset, header.dirMetaTableSize},
+		{header.fileMetaTableOffset, header.fileMetaTableSize},
+		{header.dirHashTableOffset, header.dirHashTableSize},
+		{header.fileHashTableOffset, header.fileHashTableSize},
+	} {
+		if table.offset < romFsHeaderSize || table.offset > size || table.length > size-table.offset {
+			return nil, fmt.Errorf("RomFS metadata table is out of bounds")
+		}
+		if table.length > budget {
+			return nil, fmt.Errorf("RomFS metadata is too large to browse")
+		}
+		budget -= table.length
 	}
 
 	directories := make([]byte, header.dirMetaTableSize)
@@ -403,6 +479,7 @@ func NewRomFs(r RomFsReader) (*RomFs, error) {
 
 	return &RomFs{
 		r:              r,
+		size:           size,
 		header:         *header,
 		directories:    directories,
 		files:          files,

@@ -271,6 +271,8 @@ func visitTabWidgets(object fyne.CanvasObject, visit func(fyne.CanvasObject)) {
 	switch object := object.(type) {
 	case *container.Scroll:
 		visitTabWidgets(object.Content, visit)
+	case *container.ThemeOverride:
+		visitTabWidgets(object.Content, visit)
 	case *fyne.Container:
 		for _, child := range object.Objects {
 			visitTabWidgets(child, visit)

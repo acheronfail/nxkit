@@ -10,21 +10,24 @@ import (
 )
 
 type toolsTabDependencies struct {
-	chooseFile   func(title string, filters []nativeFileFilter, onChosen func(string))
-	chooseFolder func(title string, onChosen func(string))
-	split        func(context.Context, string, bool, bool, int64, tools.ProgressFunc) (tools.SplitResult, error)
-	merge        func(context.Context, string, bool, tools.ProgressFunc) (string, error)
-	compress     func(context.Context, string, keys.Keys, tools.ProgressFunc) (string, error)
-	decompress   func(context.Context, string, tools.ProgressFunc) (string, error)
-	openSettings func()
-	reveal       func(string) error
-	updateUI     func(func())
+	chooseFile     func(title string, filters []nativeFileFilter, onChosen func(string))
+	chooseFolder   func(title string, onChosen func(string))
+	saveFile       func(title, defaultName string, filters []nativeFileFilter, onChosen func(string))
+	split          func(context.Context, string, bool, bool, int64, tools.ProgressFunc) (tools.SplitResult, error)
+	merge          func(context.Context, string, bool, tools.ProgressFunc) (string, error)
+	compress       func(context.Context, string, keys.Keys, tools.ProgressFunc) (string, error)
+	decompress     func(context.Context, string, tools.ProgressFunc) (string, error)
+	openSettings   func()
+	useInForwarder func(nroInspection) bool
+	reveal         func(string) error
+	updateUI       func(func())
 }
 
 func defaultToolsTabDependencies() toolsTabDependencies {
 	return toolsTabDependencies{
 		chooseFile:   chooseNativeFile,
 		chooseFolder: chooseNativeDirectory,
+		saveFile:     saveNativeFile,
 		split:        tools.SplitWithResultContext,
 		merge:        tools.MergeWithProgressContext,
 		compress:     tools.CompressNSZWithProgressContext,
@@ -111,7 +114,7 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 
 	workspace := newToolsWorkspace(
 		toolsPickerGroup{heading: "Split & rejoin", panes: []*fileToolPane{split, merge}},
-		toolsPickerGroup{heading: "Package conversion", panes: []*fileToolPane{compress, decompress}},
+		toolsPickerGroup{heading: "Apps & packages", panes: []*fileToolPane{newNROInspector(deps), compress, decompress}},
 	)
 	return toolsTab{content: workspace, refreshKeys: compress.refresh}
 }

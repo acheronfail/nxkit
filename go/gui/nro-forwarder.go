@@ -56,6 +56,7 @@ func defaultForwarderDependencies() forwarderTabDependencies {
 type forwarderTab struct {
 	content     fyne.CanvasObject
 	refreshKeys func()
+	useNRO      func(nroInspection) bool
 }
 
 func NroForwarderTab() fyne.CanvasObject {
@@ -124,6 +125,16 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 	}
 	clearIcon.Importance = widget.LowImportance
 	clearIcon.Hide()
+	setIcon := func(img image.Image, name string) {
+		localIcon = img
+		iconPreview.Image = img
+		iconPreview.Show()
+		iconPreview.Refresh()
+		iconPlaceholder.Hide()
+		iconSource.TextStyle.Monospace = true
+		iconSource.SetText(name)
+		clearIcon.Show()
+	}
 	chooseIcon := widget.NewButtonWithIcon("Choose icon…", theme.FileImageIcon(), func() {
 		deps.chooseFile("Choose a local image or NRO", []nativeFileFilter{
 			extensionFilter("Images and NRO files", ".jpg", ".jpeg", ".png", ".nro"),
@@ -133,14 +144,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 				setStatus("Couldn’t use the selected icon. " + err.Error())
 				return
 			}
-			localIcon = img
-			iconPreview.Image = img
-			iconPreview.Show()
-			iconPreview.Refresh()
-			iconPlaceholder.Hide()
-			iconSource.TextStyle.Monospace = true
-			iconSource.SetText(filepath.Base(path))
-			clearIcon.Show()
+			setIcon(img, filepath.Base(path))
 			setStatus("")
 		})
 	})
@@ -368,7 +372,23 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 		keyHelp, details, iconPanel, status,
 		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), generate, showOutput),
 	)
-	return forwarderTab{content: body, refreshKeys: refreshKeys}
+	useNRO := func(info nroInspection) bool {
+		if saving {
+			return false
+		}
+		setMode(forwarderApplicationMode)
+		title.SetText(info.title)
+		publisher.SetText(info.author)
+		nroPath.SetText("")
+		if info.icon == nil {
+			clearIcon.OnTapped()
+		} else {
+			setIcon(info.icon, filepath.Base(info.path))
+		}
+		setStatus("Enter the NRO path on the Switch SD card.")
+		return true
+	}
+	return forwarderTab{content: body, refreshKeys: refreshKeys, useNRO: useNRO}
 }
 
 func forwarderSDPath(value string) (string, error) {

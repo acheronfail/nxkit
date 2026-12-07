@@ -366,7 +366,7 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		})
 		require.NotNil(t, pickerSurface)
 		require.NotNil(t, headings["SPLIT & REJOIN"])
-		packageHeading := headings["PACKAGE CONVERSION"]
+		packageHeading := headings["APPS & PACKAGES"]
 		require.NotNil(t, packageHeading)
 		pickerBottom := driver.AbsolutePositionForObject(pickerSurface).Y + pickerSurface.Size().Height
 		lastChoiceBottom := driver.AbsolutePositionForObject(decompress).Y + decompress.Size().Height

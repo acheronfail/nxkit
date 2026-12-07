@@ -10,11 +10,67 @@ import (
 const (
 	nroMagicOffset          = 0x10
 	nroSizeOffset           = 0x18
+	nroHeaderSize           = 0x80
 	nroAssetHeaderSize      = 0x38
 	nroAssetHeaderMagic     = "ASET"
 	nroIconSectionOffset    = 0x8
 	nroAssetSectionSizeSkip = 0x8
 )
+
+type nroAssets struct {
+	icon, nacp, romfs *io.SectionReader
+}
+
+func readNROAssets(input io.ReaderAt, size int64) (nroAssets, error) {
+	var header [nroHeaderSize]byte
+	if _, err := input.ReadAt(header[:], 0); err != nil {
+		return nroAssets{}, fmt.Errorf("couldn’t read the NRO header: %w", err)
+	}
+	if string(header[nroMagicOffset:nroMagicOffset+4]) != "NRO0" {
+		return nroAssets{}, fmt.Errorf("this file is not an NRO")
+	}
+	assetStart := int64(binary.LittleEndian.Uint32(header[nroSizeOffset:]))
+	if assetStart < nroHeaderSize || assetStart > size {
+		return nroAssets{}, fmt.Errorf("NRO size is out of bounds")
+	}
+	if assetStart == size {
+		return nroAssets{}, nil
+	}
+	var assetHeader [nroAssetHeaderSize]byte
+	if _, err := input.ReadAt(assetHeader[:], assetStart); err != nil {
+		return nroAssets{}, fmt.Errorf("couldn’t read the NRO asset header: %w", err)
+	}
+	if string(assetHeader[:4]) != nroAssetHeaderMagic || binary.LittleEndian.Uint32(assetHeader[4:]) != 0 {
+		return nroAssets{}, fmt.Errorf("invalid or unsupported NRO asset header")
+	}
+	var assets nroAssets
+	available := uint64(size - assetStart)
+	type assetRange struct{ start, end uint64 }
+	var ranges []assetRange
+	for i, asset := range [...]struct {
+		name   string
+		reader **io.SectionReader
+	}{{"icon", &assets.icon}, {"NACP", &assets.nacp}, {"RomFS", &assets.romfs}} {
+		field := nroIconSectionOffset + 16*i
+		offset := binary.LittleEndian.Uint64(assetHeader[field:])
+		length := binary.LittleEndian.Uint64(assetHeader[field+nroAssetSectionSizeSkip:])
+		if length == 0 {
+			continue
+		}
+		if offset < nroAssetHeaderSize || offset > available || length > available-offset {
+			return nroAssets{}, fmt.Errorf("NRO %s asset is out of bounds", asset.name)
+		}
+		end := offset + length
+		for _, existing := range ranges {
+			if offset < existing.end && existing.start < end {
+				return nroAssets{}, fmt.Errorf("NRO %s overlaps another asset", asset.name)
+			}
+		}
+		ranges = append(ranges, assetRange{offset, end})
+		*asset.reader = io.NewSectionReader(input, assetStart+int64(offset), int64(length))
+	}
+	return assets, nil
+}
 
 func extractNROIcon(path string) (string, func(), error) {
 	input, err := os.Open(path)
@@ -22,71 +78,30 @@ func extractNROIcon(path string) (string, func(), error) {
 		return "", func() {}, err
 	}
 	defer input.Close()
-
-	isNRO, err := readNROMagic(input)
-	if err != nil {
-		return "", func() {}, err
-	}
-	if !isNRO {
-		return "", func() {}, fmt.Errorf("not an NRO file")
-	}
-
-	nroSize, err := readUint32At(input, nroSizeOffset)
-	if err != nil {
-		return "", func() {}, err
-	}
-
-	assetHeader := make([]byte, nroAssetHeaderSize)
-	if _, err := input.ReadAt(assetHeader, int64(nroSize)); err != nil {
-		return "", func() {}, fmt.Errorf("failed to read NRO asset header: %w", err)
-	}
-	if string(assetHeader[:4]) != nroAssetHeaderMagic {
-		return "", func() {}, fmt.Errorf("failed to find NRO asset header")
-	}
-
-	iconOffset := binary.LittleEndian.Uint32(assetHeader[nroIconSectionOffset:])
-	iconSize := binary.LittleEndian.Uint32(assetHeader[nroIconSectionOffset+nroAssetSectionSizeSkip:])
-	if iconSize == 0 {
-		return "", func() {}, fmt.Errorf("NRO does not contain an icon")
-	}
-
 	info, err := input.Stat()
 	if err != nil {
 		return "", func() {}, err
 	}
-	iconStart := uint64(nroSize) + uint64(iconOffset)
-	iconEnd := iconStart + uint64(iconSize)
-	if iconEnd > uint64(info.Size()) {
-		return "", func() {}, fmt.Errorf("NRO icon section extends past end of file")
+	assets, err := readNROAssets(input, info.Size())
+	if err != nil {
+		return "", func() {}, err
 	}
-
+	if assets.icon == nil {
+		return "", func() {}, fmt.Errorf("NRO does not contain an icon")
+	}
 	output, err := os.CreateTemp("", "nxkit-nro-icon-*.jpg")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup := func() { _ = os.Remove(output.Name()) }
-	defer output.Close()
-
-	if _, err := io.Copy(output, io.NewSectionReader(input, int64(iconStart), int64(iconSize))); err != nil {
+	_, copyErr := io.Copy(output, assets.icon)
+	closeErr := output.Close()
+	if copyErr != nil || closeErr != nil {
 		cleanup()
-		return "", func() {}, err
+		if copyErr != nil {
+			return "", func() {}, copyErr
+		}
+		return "", func() {}, closeErr
 	}
-
 	return output.Name(), cleanup, nil
-}
-
-func readNROMagic(input io.ReaderAt) (bool, error) {
-	magic := make([]byte, 4)
-	if _, err := input.ReadAt(magic, nroMagicOffset); err != nil {
-		return false, err
-	}
-	return string(magic) == "NRO0", nil
-}
-
-func readUint32At(input io.ReaderAt, offset int64) (uint32, error) {
-	buf := make([]byte, 4)
-	if _, err := input.ReadAt(buf, offset); err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint32(buf), nil
 }

@@ -51,6 +51,13 @@ func StartGuiApp(options Options) {
 	forwarderItem := newScrollableTabItem("NRO Forwarder", forwarder.content)
 	toolsDeps := defaultToolsTabDependencies()
 	toolsDeps.openSettings = openSettings
+	toolsDeps.useInForwarder = func(info nroInspection) bool {
+		if !forwarder.useNRO(info) {
+			return false
+		}
+		tabs.Select(forwarderItem)
+		return true
+	}
 	toolsView := newToolsTab(toolsDeps)
 	toolsItem := container.NewTabItem("Tools", toolsView.content)
 	tabs = newAppTabs(

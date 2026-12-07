@@ -244,6 +244,8 @@ func (l toolsWorkspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size
 		detail.Resize(fyne.NewSize(size.Width-toolsPickerWidth-toolsPaneGap, size.Height))
 		return
 	}
+	columns := toolsPickerColumns(l.picker.Objects, size.Width-2*panelInset)
+	panelHeight += toolsPickerGridSize(l.picker.Objects, columns).Height - l.picker.MinSize().Height
 	panel.Resize(fyne.NewSize(size.Width, panelHeight))
 	detail.Move(fyne.NewPos(0, panelHeight+toolsPaneGap))
 	detail.Resize(fyne.NewSize(size.Width, max(0, size.Height-panelHeight-toolsPaneGap)))
@@ -254,7 +256,7 @@ func (l toolsWorkspaceLayout) sidebarHeight(compactHeight float32) float32 {
 	return compactHeight - l.picker.MinSize().Height + toolsPickerGridSize(l.picker.Objects, 1).Height
 }
 
-// The picker is one column in the sidebar and two columns above the compact form.
+// The picker uses one column in the sidebar and fits each group into rows above the compact form.
 type toolsPickerLayout struct{}
 
 const toolsPickerRowGap = 6
@@ -274,10 +276,7 @@ func toolsPickerGridSize(objects []fyne.CanvasObject, columns int) fyne.Size {
 }
 
 func (toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	columns := 1
-	if size.Width > toolsPickerWidth {
-		columns = 2
-	}
+	columns := toolsPickerColumns(objects, size.Width)
 	gap := theme.Padding()
 	y := float32(0)
 	for row := range toolsPickerRows(objects, columns) {
@@ -291,16 +290,27 @@ func (toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 }
 
+func toolsPickerColumns(objects []fyne.CanvasObject, width float32) int {
+	if width <= toolsPickerWidth {
+		return 1
+	}
+	if toolsPickerGridSize(objects, 3).Width <= width {
+		return 3
+	}
+	return 2
+}
+
 func toolsPickerRows(objects []fyne.CanvasObject, columns int) iter.Seq[[]fyne.CanvasObject] {
 	return func(yield func([]fyne.CanvasObject) bool) {
 		for len(objects) > 0 {
 			count := 1
 			// Buttons are wrapped in containers. Headings and dividers take a full row.
-			if columns == 2 && len(objects) > 1 {
-				_, firstTool := objects[0].(*fyne.Container)
-				_, secondTool := objects[1].(*fyne.Container)
-				if firstTool && secondTool {
-					count = 2
+			if _, tool := objects[0].(*fyne.Container); tool {
+				for count < columns && count < len(objects) {
+					if _, next := objects[count].(*fyne.Container); !next {
+						break
+					}
+					count++
 				}
 			}
 			if !yield(objects[:count]) {

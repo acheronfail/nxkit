@@ -48,18 +48,29 @@ func TestExtractNROIconRejectsNonNRO(t *testing.T) {
 
 func writeTestNRO(t *testing.T, icon []byte) string {
 	t.Helper()
+	return writeNROFixture(t, icon, nil, nil)
+}
 
-	const nroSize = 0x40
-	data := make([]byte, nroSize+nroAssetHeaderSize+len(icon))
+func writeNROFixture(t *testing.T, icon, metadata, romfs []byte) string {
+	t.Helper()
+
+	const nroSize = nroHeaderSize
+	data := make([]byte, nroSize+nroAssetHeaderSize+len(icon)+len(metadata)+len(romfs))
 	copy(data[nroMagicOffset:], "NRO0")
 	binary.LittleEndian.PutUint32(data[nroSizeOffset:], nroSize)
 
 	assetHeader := data[nroSize : nroSize+nroAssetHeaderSize]
 	copy(assetHeader, nroAssetHeaderMagic)
-	if len(icon) > 0 {
-		binary.LittleEndian.PutUint32(assetHeader[nroIconSectionOffset:], nroAssetHeaderSize)
-		binary.LittleEndian.PutUint32(assetHeader[nroIconSectionOffset+nroAssetSectionSizeSkip:], uint32(len(icon)))
-		copy(data[nroSize+nroAssetHeaderSize:], icon)
+	offset := nroAssetHeaderSize
+	for i, asset := range [][]byte{icon, metadata, romfs} {
+		if len(asset) == 0 {
+			continue
+		}
+		field := nroIconSectionOffset + i*16
+		binary.LittleEndian.PutUint64(assetHeader[field:], uint64(offset))
+		binary.LittleEndian.PutUint64(assetHeader[field+nroAssetSectionSizeSkip:], uint64(len(asset)))
+		copy(data[nroSize+offset:], asset)
+		offset += len(asset)
 	}
 
 	path := filepath.Join(t.TempDir(), "test.nro")
