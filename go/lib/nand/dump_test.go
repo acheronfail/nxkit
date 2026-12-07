@@ -104,3 +104,27 @@ func TestNewDumpBackend(t *testing.T) {
 func formatExtension(i int) string {
 	return fmt.Sprintf("%02d", i)
 }
+
+func TestNewDumpBackendFileBasedEmuMMC(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		"00": "abcd", "01": "efgh", "02": "ij", "BOOT0": "boot", "BOOT1": "boot", "2026": "unrelated",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0600))
+	}
+	first := filepath.Join(dir, "00")
+	dump, err := NewDumpBackend(first, true)
+	require.NoError(t, err)
+	stat, err := dump.Stat()
+	require.NoError(t, err)
+	require.EqualValues(t, 10, stat.Size())
+	buf := make([]byte, 5)
+	_, err = dump.ReadAt(buf, 3)
+	require.NoError(t, err)
+	require.Equal(t, "defgh", string(buf))
+	require.NoError(t, dump.Close())
+
+	require.NoError(t, os.Remove(filepath.Join(dir, "01")))
+	_, err = NewDumpBackend(first, true)
+	require.ErrorContains(t, err, "missing dump part 01")
+}

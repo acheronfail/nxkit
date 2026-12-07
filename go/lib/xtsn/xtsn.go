@@ -22,6 +22,14 @@ type XtsnCipher struct {
 	sectorSize   uint64
 }
 
+// NewBISCipher accepts a 32-byte prod.keys BIS key, with the data key first.
+func NewBISCipher(key []byte) (*XtsnCipher, error) {
+	if len(key) != 32 {
+		return nil, errors.New("BIS key must be 32 bytes")
+	}
+	return NewXtsnCipher(key[16:], key[:16], 0x4000)
+}
+
 func NewXtsnCipher(tweakKey, cryptoKey []byte, sectorSize uint64) (*XtsnCipher, error) {
 	if len(tweakKey) != 16 || len(cryptoKey) != 16 {
 		return nil, errors.New("keys must be 16 bytes")

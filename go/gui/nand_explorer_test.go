@@ -183,7 +183,8 @@ func TestNandExplorerEncryptedPartitionCanBeRetriedAfterAddingKeys(t *testing.T)
 	require.NoError(t, dump.Close())
 	require.NoError(t, err)
 	part := table.Partitions[0]
-	key := bytes.Repeat([]byte{0x23}, 32)
+	// Exercise the key order produced by older versions of createnand.
+	key := append(bytes.Repeat([]byte{0x23}, 16), bytes.Repeat([]byte{0x45}, 16)...)
 	cipher, err := xtsn.NewXtsnCipher(key[:16], key[16:], 16384)
 	require.NoError(t, err)
 	cipher.Encrypt(image[part.Start*nand.SectorSize:(part.End+1)*nand.SectorSize], 0)

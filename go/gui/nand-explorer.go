@@ -251,7 +251,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		))
 		setPage(container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
 			widget.NewRichText(newPageTitleSegment("Open a NAND dump")),
-			toolText("For split dumps, keep the parts together and choose the .00 file."),
+			toolText("For split dumps, keep the parts together and choose the first file (00 or .00)."),
 			startPanel, status,
 		))
 		updateControls()
@@ -260,7 +260,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 				return
 			}
 			if len(uris) != 1 || uris[0] == nil || uris[0].Scheme() != "file" {
-				setStatus("Drop one local NAND dump or the first .00 part.")
+				setStatus("Drop one local NAND dump or the first split part (00 or .00).")
 				return
 			}
 			openDump(uris[0].Path(), true)
@@ -738,27 +738,54 @@ func (n *nandExplorerState) repairPartitionTable() (*gpt.Table, error) {
 }
 
 func openNandPartition(raw backend.Storage, part *gpt.Partition, keyset *keys.Keys) (fat.FileSystem, error) {
-	info := nxPartitionInfoFor(part)
-	partBackend := nand.NewNxPartBackend(raw, part.Start*nand.SectorSize, (part.End+1)*nand.SectorSize, 16, nand.SectorSize)
-	if !partitionHasMagic(raw, part, info) && info.hasBISKeyID {
-		if keyset == nil {
-			return nil, fmt.Errorf("choose prod.keys in Settings to open this encrypted partition")
-		}
-		if info.bisKeyID >= len(keyset.BisKey) || len(keyset.BisKey[info.bisKeyID]) != 32 {
-			return nil, fmt.Errorf("prod.keys must contain a 32-byte bis_key_%02d", info.bisKeyID)
-		}
-		key := keyset.BisKey[info.bisKeyID]
-		crypto, err := xtsn.NewXtsnCipher(key[:16], key[16:], 16384)
-		if err != nil {
-			return nil, err
-		}
-		partBackend.SetCrypto(crypto)
-		if !partitionBackendHasMagic(partBackend, part, info) {
-			return nil, fmt.Errorf("the partition couldn’t be decrypted with the configured prod.keys")
-		}
+	if _, err := nand.OpenRawPartition(raw, part); err != nil {
+		return nil, err
+	}
+	partBackend, err := openNandPartitionBackend(raw, part, keyset)
+	if err != nil {
+		return nil, err
 	}
 	// The dump stays open while partitions are switched or fail to mount.
 	return fat_auto.Open(nandPartitionStorage{partBackend}, int64(part.Start*nand.SectorSize))
+}
+
+func openNandPartitionBackend(raw backend.Storage, part *gpt.Partition, keyset *keys.Keys) (*nand.NxPartBackend, error) {
+	info := nxPartitionInfoFor(part)
+	partBackend := nand.NewNxPartBackend(raw, part.Start*nand.SectorSize, (part.End+1)*nand.SectorSize, 16, nand.SectorSize)
+	if !partitionHasMagic(raw, part, info) && info.hasBISKeyID {
+		ciphers, err := nandBISCiphers(keyset, info.bisKeyID)
+		if err != nil {
+			return nil, err
+		}
+		for _, cipher := range ciphers {
+			partBackend.SetCrypto(cipher)
+			if partitionBackendHasMagic(partBackend, part, info) {
+				return partBackend, nil
+			}
+		}
+		return nil, fmt.Errorf("the partition couldn’t be decrypted with the configured prod.keys")
+	}
+	return partBackend, nil
+}
+
+func nandBISCiphers(keyset *keys.Keys, id int) ([]*xtsn.XtsnCipher, error) {
+	if keyset == nil {
+		return nil, fmt.Errorf("choose prod.keys in Settings to open this encrypted partition")
+	}
+	if id >= len(keyset.BisKey) || len(keyset.BisKey[id]) != 32 {
+		return nil, fmt.Errorf("prod.keys must contain a 32-byte bis_key_%02d", id)
+	}
+	key := keyset.BisKey[id]
+	standard, err := xtsn.NewBISCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	// Older versions of createnand encrypted images with the key halves reversed.
+	legacy, err := xtsn.NewXtsnCipher(key[:16], key[16:], 0x4000)
+	if err != nil {
+		return nil, err
+	}
+	return []*xtsn.XtsnCipher{standard, legacy}, nil
 }
 
 type nandPartitionStorage struct{ backend.Storage }

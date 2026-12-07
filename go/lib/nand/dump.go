@@ -11,12 +11,14 @@ import (
 
 	"github.com/acheronfail/nxkit/lib/fat/backend"
 	"github.com/acheronfail/nxkit/lib/fat/backend/file"
+	"github.com/diskfs/go-diskfs/partition/gpt"
 )
 
 func NewDumpBackend(path string, readOnly bool) (backend.Storage, error) {
-	if strings.HasSuffix(path, ".00") {
+	name := filepath.Base(path)
+	if name == "00" || strings.HasSuffix(name, ".00") {
 		dirPath := filepath.Dir(path)
-		prefix := strings.TrimSuffix(filepath.Base(path), "00")
+		prefix := strings.TrimSuffix(name, "00")
 		entries, err := os.ReadDir(dirPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read directory %s: %w", dirPath, err)
@@ -25,7 +27,8 @@ func NewDumpBackend(path string, readOnly bool) (backend.Storage, error) {
 		parts := make(map[int]string)
 		for _, entry := range entries {
 			suffix, ok := strings.CutPrefix(entry.Name(), prefix)
-			if !ok || entry.IsDir() {
+			// File-based emuMMC uses bare, two-digit names alongside BOOT0 and BOOT1.
+			if !ok || entry.IsDir() || (prefix == "" && len(suffix) != 2) {
 				continue
 			}
 			index, err := strconv.Atoi(suffix)
@@ -48,6 +51,20 @@ func NewDumpBackend(path string, readOnly bool) (backend.Storage, error) {
 	}
 
 	return NewCombinedDumpBackend(path, readOnly)
+}
+
+// OpenRawPartition exposes the GPT entry as a partition-relative reader.
+func OpenRawPartition(dump backend.Storage, part *gpt.Partition) (*io.SectionReader, error) {
+	stat, err := dump.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if stat.Size() <= 0 || part.Start > part.End || part.End >= uint64(stat.Size())/SectorSize {
+		return nil, fmt.Errorf("partition bounds are outside the dump")
+	}
+	start := int64(part.Start * SectorSize)
+	size := int64((part.End - part.Start + 1) * SectorSize)
+	return io.NewSectionReader(dump, start, size), nil
 }
 
 // CombinedBackend represents backend storage for a combined NAND dump (e.g., rawnand.bin)

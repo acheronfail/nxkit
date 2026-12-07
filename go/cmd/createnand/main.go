@@ -109,7 +109,7 @@ func formatPartitions(path string, keyset *keys.Keys, clear bool) error {
 		part := nand.NewNxPartBackend(raw, partStart, partEnd, 16, nand.SectorSize)
 		if !clear {
 			bisKey := keyset.BisKey[spec.BISKeyID]
-			crypto, err := xtsn.NewXtsnCipher(bisKey[:16], bisKey[16:], 16*1024)
+			crypto, err := xtsn.NewBISCipher(bisKey)
 			if err != nil {
 				return fmt.Errorf("failed to create BIS crypto for %s: %w", spec.Name, err)
 			}
