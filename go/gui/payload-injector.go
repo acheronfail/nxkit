@@ -35,6 +35,8 @@ var (
 	downloadHekateMarkdown string
 	//go:embed markdown/download-fusee.md
 	downloadFuseeMarkdown string
+	//go:embed markdown/download-dragonboot.md
+	downloadDragonBootMarkdown string
 )
 
 type payloadDownloadOption struct {
@@ -64,6 +66,12 @@ var payloadDownloadOptions = []payloadDownloadOption{
 		displayName: "fusee.bin",
 		link:        "https://github.com/Atmosphere-NX/Atmosphere/releases/latest",
 		markdown:    downloadFuseeMarkdown,
+	},
+	{
+		key:         "dragonboot",
+		displayName: "DragonBoot",
+		link:        "https://gbatemp.net/threads/dragonboot-for-atmosphere-generic-rcm-tools.581600/#post-9571750",
+		markdown:    downloadDragonBootMarkdown,
 	},
 	{
 		key:         "tegraExplorer",
