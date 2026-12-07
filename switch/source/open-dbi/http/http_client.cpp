@@ -13,6 +13,7 @@ struct Transfer {
     uint8_t* out;
     size_t capacity;
     HttpResponse& result;
+    std::atomic<uint64_t>* received;
     size_t headerBytes = 0;
     bool seenRange = false;
     bool seenTag = false;
@@ -68,6 +69,7 @@ size_t collectBody(char* data, size_t itemSize, size_t count, void* opaque) {
     if (length > transfer.capacity - transfer.result.length || transfer.encoded) return 0;
     if (length) std::memcpy(transfer.out + transfer.result.length, data, length);
     transfer.result.length += length;
+    if (transfer.received && length) transfer.received->fetch_add(length, std::memory_order_relaxed);
     return length;
 }
 
@@ -176,6 +178,7 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
     }
     if (range) {
         if (range->last < range->first) return false;
+        if (capacity >= 128 * 1024 && curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 128L * 1024) != CURLE_OK) return false;
         rangeValue = std::to_string(range->first) + '-' + std::to_string(range->last);
         if (curl_easy_setopt(easy, CURLOPT_RANGE, rangeValue.c_str()) != CURLE_OK) return false;
         if (!range->validator.empty()) {
@@ -186,7 +189,7 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
         }
     }
 
-    Transfer transfer{static_cast<uint8_t*>(data), capacity, response};
+    Transfer transfer{static_cast<uint8_t*>(data), capacity, response, range ? range->received : nullptr};
     const bool configured = curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) == CURLE_OK &&
         curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, collectHeader) == CURLE_OK &&
         curl_easy_setopt(easy, CURLOPT_HEADERDATA, &transfer) == CURLE_OK &&

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../io/content_source.h"
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -15,6 +16,7 @@ bool parseContentRange(std::string_view header, ByteRange& out);
 struct RequestRange {
     uint64_t first, last;
     std::string validator;
+    std::atomic<uint64_t>* received = nullptr;
 };
 struct HttpResponse {
     long status = 0;
@@ -35,12 +37,15 @@ public:
 
 class HttpFileSource : public io::ContentSource {
 public:
-    HttpFileSource(HttpClient& client, std::string url);
+    HttpFileSource(HttpClient& client, std::string url, bool copyMode = false);
     ~HttpFileSource() override;
     bool probe();
     uint64_t size() const override { return size_.load(std::memory_order_relaxed); }
     uint64_t bytesReceived() const { return bytesReceived_.load(std::memory_order_relaxed); }
+    // Live payload traffic includes bytes from an unfinished or retried range.
+    uint64_t transferBytesReceived() const { return transferBytesReceived_.load(std::memory_order_relaxed); }
     size_t fetchCount() const { return fetchCount_; }
+    size_t rangeReaders() const { return rangeReaders_; }
     std::chrono::steady_clock::duration fetchTime() const { return fetchTime_; }
     std::chrono::steady_clock::duration fetchWaitTime() const { return fetchWaitTime_; }
     size_t read(void* destination, uint64_t offset, size_t length) override;
@@ -57,25 +62,34 @@ private:
     };
     struct Prefetch;
 
-    Transfer requestRange(HttpClient& client, void* data, uint64_t offset, size_t length) const;
+    Transfer requestRange(HttpClient& client, void* data, uint64_t offset, size_t length);
     FetchResult record(Transfer transfer, size_t length);
+    FetchResult recordBatch(Transfer transfer, size_t length);
     FetchResult fetchRange(void* data, uint64_t offset, size_t length);
-    FetchResult loadBatch(uint64_t offset, size_t length);
+    FetchResult loadBatch(Prefetch& worker);
+    void startPrefetch(size_t capacity, size_t count);
+    Prefetch* nextPrefetch() const;
+    void queuePrefetch(uint64_t offset, uint64_t end, size_t batchSize);
+    size_t nextBatchSize(uint64_t remaining, size_t limit) const;
 
     HttpClient& client_;
     std::string url_;
     std::string validator_;
     std::atomic<uint64_t> size_{0};
     std::atomic<uint64_t> bytesReceived_{0};
+    std::atomic<uint64_t> transferBytesReceived_{0};
     size_t fetchCount_ = 0;
+    size_t rangeReaders_ = 1;
     Clock::duration fetchTime_{};
     Clock::duration fetchWaitTime_{};
     bool failed_ = false;
     bool batchingDisabled_ = false;
+    const bool copyMode_;
+    size_t adaptiveBatchSize_ = 0;
     std::unique_ptr<uint8_t[]> batch_;
     uint64_t batchOffset_ = 0;
     size_t batchLength_ = 0;
-    std::unique_ptr<Prefetch> prefetch_;
+    std::array<std::unique_ptr<Prefetch>, 2> prefetch_;
     bool prefetchUnavailable_ = false;
     bool (*cancelWait_)(void*) = nullptr;
     void* cancelContext_ = nullptr;

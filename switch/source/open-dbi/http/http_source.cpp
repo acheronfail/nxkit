@@ -9,6 +9,8 @@ namespace dbi::http {
 namespace {
 
 constexpr size_t maxRangeSize = 1024 * 1024;
+constexpr size_t minAdaptiveBatchSize = 512 * 1024;
+constexpr size_t adaptiveBatchStep = 256 * 1024;
 
 char lower(char ch) { return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : ch; }
 bool iequal(std::string_view a, std::string_view b) {
@@ -115,25 +117,31 @@ struct HttpFileSource::Prefetch {
     Transfer result;
 };
 
-HttpFileSource::HttpFileSource(HttpClient& client, std::string url) : client_(client), url_(std::move(url)) {}
+HttpFileSource::HttpFileSource(HttpClient& client, std::string url, bool copyMode)
+    : client_(client), url_(std::move(url)), copyMode_(copyMode) {}
 
 HttpFileSource::~HttpFileSource() {
     close();
 }
 
 void HttpFileSource::close() {
-    if (!prefetch_) return;
+    if (!prefetch_[0]) return;
     const auto started = Clock::now();
-    auto& worker = *prefetch_;
-    mutexLock(&worker.mutex);
-    worker.stop.store(true, std::memory_order_relaxed);
-    condvarWakeAll(&worker.changed);
-    mutexUnlock(&worker.mutex);
-    threadWaitForExit(&worker.thread);
-    threadClose(&worker.thread);
+    for (auto& worker : prefetch_) {
+        if (!worker) continue;
+        mutexLock(&worker->mutex);
+        worker->stop.store(true, std::memory_order_relaxed);
+        condvarWakeAll(&worker->changed);
+        mutexUnlock(&worker->mutex);
+    }
+    for (auto& worker : prefetch_) {
+        if (!worker) continue;
+        threadWaitForExit(&worker->thread);
+        threadClose(&worker->thread);
+        if (worker->ready) record(worker->result, worker->length);
+        worker.reset();
+    }
     fetchWaitTime_ += Clock::now() - started;
-    if (worker.ready) record(worker.result, worker.length);
-    prefetch_.reset();
 }
 
 void HttpFileSource::cancelWaitWhen(bool (*check)(void*), void* context) {
@@ -153,10 +161,13 @@ bool HttpFileSource::probe() {
     close();
     size_ = 0;
     bytesReceived_ = 0;
+    transferBytesReceived_ = 0;
     fetchCount_ = 0;
+    rangeReaders_ = 1;
     fetchTime_ = {};
     fetchWaitTime_ = {};
     batchLength_ = 0;
+    adaptiveBatchSize_ = minAdaptiveBatchSize;
     batchingDisabled_ = false;
     prefetchUnavailable_ = false;
     validator_.clear();
@@ -178,8 +189,8 @@ bool HttpFileSource::probe() {
 }
 
 HttpFileSource::Transfer HttpFileSource::requestRange(HttpClient& client, void* data,
-                                                     uint64_t offset, size_t length) const {
-    RequestRange request{offset, offset + length - 1, validator_};
+                                                     uint64_t offset, size_t length) {
+    RequestRange request{offset, offset + length - 1, validator_, &transferBytesReceived_};
     HttpResponse response;
     ByteRange range{};
     const auto started = Clock::now();
@@ -199,16 +210,66 @@ HttpFileSource::FetchResult HttpFileSource::record(Transfer transfer, size_t len
     return transfer.result;
 }
 
+HttpFileSource::FetchResult HttpFileSource::recordBatch(Transfer transfer, size_t length) {
+    if (copyMode_ && transfer.result == FetchResult::Ok) {
+        // Aim for half a second of data so slow links can feed the SD writer
+        // promptly while fast links still amortize each HTTP request.
+        const auto seconds = std::max(0.001, std::chrono::duration<double>(transfer.elapsed).count());
+        const auto ideal = std::min<double>(client_.sequentialReadSize(), length * 0.5 / seconds);
+        adaptiveBatchSize_ = std::max(minAdaptiveBatchSize,
+            static_cast<size_t>(ideal) / adaptiveBatchStep * adaptiveBatchStep);
+    }
+    return record(transfer, length);
+}
+
+size_t HttpFileSource::nextBatchSize(uint64_t remaining, size_t limit) const {
+    if (copyMode_) limit = std::min(limit, adaptiveBatchSize_);
+    return std::min<uint64_t>(remaining, limit);
+}
+
 HttpFileSource::FetchResult HttpFileSource::fetchRange(void* data, uint64_t offset, size_t length) {
     const auto transfer = requestRange(client_, data, offset, length);
     fetchWaitTime_ += transfer.elapsed;
     return record(transfer, length);
 }
 
-HttpFileSource::FetchResult HttpFileSource::loadBatch(uint64_t offset, size_t length) {
-    if (!prefetch_) return fetchRange(batch_.get(), offset, length);
-    auto& worker = *prefetch_;
-    if (!worker.length) worker.request(offset, length);
+void HttpFileSource::startPrefetch(size_t capacity, size_t count) {
+    if (prefetchUnavailable_) return;
+    for (size_t i = 0; i < count; ++i) {
+        if (prefetch_[i]) continue;
+        std::unique_ptr<Prefetch> worker(new (std::nothrow) Prefetch(*this));
+        if (!worker || !worker->start(capacity)) {
+            prefetchUnavailable_ = true;
+            return;
+        }
+        prefetch_[i] = std::move(worker);
+        rangeReaders_ = std::max(rangeReaders_, i + 1);
+    }
+}
+
+HttpFileSource::Prefetch* HttpFileSource::nextPrefetch() const {
+    Prefetch* next = nullptr;
+    for (const auto& worker : prefetch_) {
+        if (worker && worker->length && (!next || worker->offset < next->offset)) next = worker.get();
+    }
+    return next;
+}
+
+void HttpFileSource::queuePrefetch(uint64_t offset, uint64_t end, size_t batchSize) {
+    // While the reader drains the current batch, fill the free slots after any
+    // requests already in flight. Completed batches are consumed in file order.
+    for (const auto& worker : prefetch_) {
+        if (worker && worker->length) offset = std::max(offset, worker->offset + worker->length);
+    }
+    for (const auto& worker : prefetch_) {
+        if (!worker || worker->length || offset >= end) continue;
+        const auto length = nextBatchSize(end - offset, batchSize);
+        worker->request(offset, length);
+        offset += length;
+    }
+}
+
+HttpFileSource::FetchResult HttpFileSource::loadBatch(Prefetch& worker) {
     mutexLock(&worker.mutex);
     while (!worker.ready) {
         const auto started = Clock::now();
@@ -223,7 +284,7 @@ HttpFileSource::FetchResult HttpFileSource::loadBatch(uint64_t offset, size_t le
         }
         mutexLock(&worker.mutex);
     }
-    const auto result = record(worker.result, length);
+    const auto result = recordBatch(worker.result, worker.length);
     worker.ready = false;
     worker.length = 0;
     if (result == FetchResult::Ok) batch_.swap(worker.buffer);
@@ -255,21 +316,34 @@ size_t HttpFileSource::readSequential(void* destination, uint64_t offset, size_t
     if (!batchSize || batchingDisabled_ || validator_.empty()) return read(destination, offset, want);
 
     if (offset < batchOffset_ || offset - batchOffset_ >= batchLength_) {
-        const size_t count = std::min<uint64_t>(batchSize, end - offset);
-        if (prefetch_ && prefetch_->length && (prefetch_->offset != offset || prefetch_->length != count)) close();
-        if (count <= want && (!prefetch_ || !prefetch_->length)) return read(destination, offset, want);
+        auto* pending = nextPrefetch();
+        const auto remaining = end - offset;
+        if (pending && (pending->offset != offset || pending->length > remaining)) {
+            close();
+            pending = nullptr;
+        }
+        const auto count = pending ? pending->length : nextBatchSize(remaining, batchSize);
+        if (count <= want && (!copyMode_ || count == remaining) && !pending)
+            return read(destination, offset, want);
         if (!batch_) batch_.reset(new (std::nothrow) uint8_t[batchSize]);
         if (!batch_) {
             batchingDisabled_ = true;
             return read(destination, offset, want);
         }
-        if (!prefetch_ && !prefetchUnavailable_ && count < end - offset) {
-            std::unique_ptr<Prefetch> worker(new (std::nothrow) Prefetch(*this));
-            if (worker && worker->start(batchSize)) prefetch_ = std::move(worker);
-            else prefetchUnavailable_ = true;
+        if (!pending && count < remaining) {
+            startPrefetch(batchSize, copyMode_ && remaining >= 2 * batchSize ? prefetch_.size() : 1);
+            queuePrefetch(offset, end, batchSize);
+            pending = nextPrefetch();
         }
-        const auto result = loadBatch(offset, count);
-        if (result == FetchResult::TimedOut && count > maxRangeSize) {
+        FetchResult result;
+        if (pending) {
+            result = loadBatch(*pending);
+        } else {
+            const auto transfer = requestRange(client_, batch_.get(), offset, count);
+            fetchWaitTime_ += transfer.elapsed;
+            result = recordBatch(transfer, count);
+        }
+        if (result == FetchResult::TimedOut && (count > maxRangeSize || prefetch_[1])) {
             close();
             batch_.reset();
             batchLength_ = 0;
@@ -282,8 +356,7 @@ size_t HttpFileSource::readSequential(void* destination, uint64_t offset, size_t
         }
         batchOffset_ = offset;
         batchLength_ = count;
-        const auto next = offset + count;
-        if (prefetch_ && next < end) prefetch_->request(next, std::min<uint64_t>(batchSize, end - next));
+        queuePrefetch(offset + count, end, batchSize);
     }
 
     const auto index = static_cast<size_t>(offset - batchOffset_);

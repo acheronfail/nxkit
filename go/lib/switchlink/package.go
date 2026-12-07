@@ -21,10 +21,11 @@ type packagePart struct {
 }
 
 type Package struct {
-	Name  string
-	size  int64
-	parts []packagePart
-	data  *bytes.Reader
+	Name   string
+	size   int64
+	parts  []packagePart
+	data   *bytes.Reader
+	folder *folderSource
 }
 
 func isPackageName(name string) bool {
@@ -118,6 +119,9 @@ func numberedParts(dir, prefix string) ([]string, error) {
 func (p *Package) Size() int64 { return p.size }
 
 func (p *Package) Close() {
+	if p.folder != nil {
+		p.folder.close()
+	}
 	for _, part := range p.parts {
 		part.file.Close()
 	}
@@ -143,6 +147,9 @@ func (p *Package) ReadAt(b []byte, offset int64) (int, error) {
 	}
 	if p.data != nil {
 		return p.data.ReadAt(b, offset)
+	}
+	if p.folder != nil {
+		return p.folder.ReadAt(b, offset)
 	}
 	read := 0
 	for _, part := range p.parts {

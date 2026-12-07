@@ -567,18 +567,22 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 
 func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
-		title: "Send files", description: "Copy a file to the Switch SD card or update NXKit Companion.",
+		title: "Send files", description: "Copy a file or folder to the Switch SD card or update NXKit Companion.",
 	}
 	var path string
-	selected := newPathLabel("No file selected")
+	var sourceIsFolder bool
+	selected := newPathLabel("No file or folder selected")
 	feedback, setFeedback := newSwitchFeedback(pane)
 	connectionHint := toolText("")
 	connectionHint.Importance = widget.LowImportance
+	archive := widget.NewCheck("Set archive bit for numbered parts", nil)
+	overwrite := widget.NewCheck("Overwrite existing file", nil)
 	folder := "switch"
 	folderPath := newPathLabel("/" + folder)
 	chooseFolder := widget.NewButtonWithIcon("Choose SD folder…", theme.FolderOpenIcon(), func() {
 		t.chooseSDFolder(folder, func(path string) {
 			folder = path
+			overwrite.SetChecked(false)
 			setLabel(folderPath, "/"+folder)
 			setFeedback("")
 		})
@@ -587,7 +591,19 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 		if !t.snapshot.Connected || !t.snapshot.Device.FileCopy || t.snapshot.Job.Active() {
 			return
 		}
+		info, err := os.Stat(input)
+		if err != nil {
+			setFeedback(err.Error())
+			return
+		}
+		if info.IsDir() && !t.snapshot.Device.FolderCopy {
+			setFeedback("Use NXKit Companion 1.15 or newer to send folders.")
+			return
+		}
 		path = input
+		sourceIsFolder = info.IsDir()
+		archive.SetChecked(false)
+		overwrite.SetChecked(false)
 		selected.SetText(input)
 		setFeedback("")
 		t.update()
@@ -595,11 +611,23 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 	choose := widget.NewButtonWithIcon("Choose file…", theme.FileIcon(), func() {
 		deps.chooseFile("Choose a file to send", nil, pick)
 	})
+	chooseLocalFolder := widget.NewButtonWithIcon("Choose folder…", theme.FolderOpenIcon(), func() {
+		deps.chooseFolder("Choose a folder to send", pick)
+	})
+	setToolVisible(chooseLocalFolder, deps.chooseFolder != nil)
 	send := widget.NewButton("Send file", func() {
 		if t.session == nil || path == "" {
 			return
 		}
-		if err := t.session.CopyFile(path, folder); err != nil {
+		var err error
+		if sourceIsFolder {
+			err = t.session.CopyFolder(path, folder, archive.Checked)
+		} else if overwrite.Checked {
+			err = t.session.ReplaceFile(path, folder)
+		} else {
+			err = t.session.CopyFile(path, folder)
+		}
+		if err != nil {
 			setFeedback(err.Error())
 			return
 		}
@@ -621,7 +649,8 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 	})
 	setToolVisible(update, len(nro) > 0)
 	progress := t.jobFeedback(pane, true)
-	form := switchControlPanel(connectionHint, switchPickerRow(choose, selected),
+	localPicker := container.NewBorder(nil, nil, container.NewHBox(choose, chooseLocalFolder), nil, selected)
+	form := switchControlPanel(connectionHint, localPicker, archive, overwrite,
 		switchPickerRow(chooseFolder, folderPath), feedback, widget.NewSeparator(), switchWorkflowFooter(send, update),
 	)
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), progress, form)
@@ -636,13 +665,37 @@ func (t *switchTools) copyPane(deps toolsTabDependencies) *fileToolPane {
 			message = "Connect a Switch to send files."
 		} else if !available {
 			message = "Use NXKit Companion 1.4 or newer to send files."
+		} else if !s.Device.FolderCopy {
+			message = "Use NXKit Companion 1.15 or newer to send folders."
 		}
 		setLabel(connectionHint, message)
 		setToolVisible(connectionHint, message != "")
 		setSwitchLabelsEnabled(available, selected, folderPath)
 		setToolEnabled(choose, ready)
+		setToolEnabled(chooseLocalFolder, ready && s.Device.FolderCopy)
 		setToolEnabled(chooseFolder, ready)
-		setToolEnabled(send, ready && path != "")
+		showOverwrite := path != "" && !sourceIsFolder && s.Device.FileReplace
+		if archive.Visible() != sourceIsFolder || overwrite.Visible() != showOverwrite {
+			setToolVisible(archive, sourceIsFolder)
+			setToolVisible(overwrite, showOverwrite)
+			form.Refresh()
+			if pane.onLayout != nil {
+				pane.onLayout()
+			}
+		}
+		if s.Connected && !s.Device.FileReplace {
+			overwrite.SetChecked(false)
+		}
+		setToolEnabled(archive, ready && s.Device.FolderCopy)
+		setToolEnabled(overwrite, ready && s.Device.FileReplace)
+		sendText := "Send file"
+		if sourceIsFolder {
+			sendText = "Send folder"
+		}
+		if send.Text != sendText {
+			send.SetText(sendText)
+		}
+		setToolEnabled(send, ready && path != "" && (!sourceIsFolder || s.Device.FolderCopy))
 		setToolEnabled(update, ready && len(nro) > 0)
 	})
 	return pane

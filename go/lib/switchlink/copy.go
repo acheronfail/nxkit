@@ -17,12 +17,17 @@ const (
 )
 
 func (s *Session) CopyFile(path, folder string) error {
+	return s.copyFile(path, folder, "copy")
+}
+
+// ReplaceFile sends a file and allows the companion to replace a file at the destination.
+func (s *Session) ReplaceFile(path, folder string) error {
+	return s.copyFile(path, folder, "copy-replace")
+}
+
+func (s *Session) copyFile(path, folder, action string) error {
 	name := filepath.Base(path)
-	folder = strings.Trim(strings.TrimPrefix(strings.TrimSpace(folder), "sdmc:"), "/")
-	destination := name
-	if folder != "" {
-		destination = folder + "/" + name
-	}
+	destination := sdCopyDestination(folder, name)
 	if !validSDPath(destination) {
 		return errors.New("enter an SD folder with a valid path and choose a file with a valid filename")
 	}
@@ -30,7 +35,15 @@ func (s *Session) CopyFile(path, folder string) error {
 	if err != nil {
 		return err
 	}
-	return s.queue(pkg, "copy", destination)
+	return s.queue(pkg, action, destination)
+}
+
+func sdCopyDestination(folder, name string) string {
+	folder = strings.Trim(strings.TrimPrefix(strings.TrimSpace(folder), "sdmc:"), "/")
+	if folder != "" {
+		return folder + "/" + name
+	}
+	return name
 }
 
 func (s *Session) UpdateCompanion(path string) error {
@@ -91,8 +104,10 @@ func validSDPath(path string) bool {
 
 func jobLabel(action string) string {
 	switch action {
-	case "copy":
+	case "copy", "copy-replace":
 		return "File copy"
+	case "copy-folder":
+		return "Folder copy"
 	case "update":
 		return "Companion update"
 	case "delete":

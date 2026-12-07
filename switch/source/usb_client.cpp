@@ -60,6 +60,7 @@ bool UsbClient::get(const std::string& path, const RequestRange* range, void* da
     metadata += '\n';
     if (range) metadata += range->validator;
     const bool ok = exchange(metadata, {}, data, capacity, response);
+    if (ok && range && range->received) range->received->fetch_add(response.length, std::memory_order_relaxed);
     return ok && (!range || !rangeCanceled());
 }
 

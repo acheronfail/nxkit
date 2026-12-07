@@ -60,10 +60,25 @@ bulk restore stops early, NXKit reports how many saves were already restored.
 Install the game on the target Switch if NXKit needs to create a missing save.
 The tool handles account and shared game saves in the NXKit backup format.
 
-In **Send files**, choose a local file and select **Choose SD folder** to browse
-the Switch SD card. The default folder is `/switch`. You can also enter a path
-to a new folder, which NXKit creates when sending the file. If the file already
-exists on the SD card, choose another filename or folder.
+In **Send files**, choose or drop a local file or folder. Select **Choose SD
+folder** to browse the Switch SD card or enter a new destination path. The default
+is `/switch`. Folder transfers require Companion 1.15 or later and keep the
+folder name and its contents. With Companion 1.19 or later, select **Overwrite
+existing file** to replace a file with the same name. NXKit keeps the original
+file in place while receiving the new copy. To resend a folder with the same
+name, choose another SD folder or rename the local folder.
+
+For a FAT32 split folder containing `00`, `01`, and the remaining numbered parts,
+select **Set archive bit for numbered parts** if you want Horizon to recognize
+the copied folder as one file.
+
+Companion 1.16 fetches the next Wi-Fi range while writing the current one to the
+SD card. **Transfer** measures incoming bytes as they arrive, while **SD write**
+measures how fast the companion writes the copy.
+Companion 1.17 adjusts the size of Wi-Fi copy requests to the measured transfer
+rate and reports time spent waiting for data in **Copy diagnostics**.
+Companion 1.18 can fetch two Wi-Fi ranges at once for large copies. The copy
+diagnostics report how many range readers were used.
 
 Choose **Update companion** in the same tool to send the NXKit Companion NRO
 bundled with the desktop app over USB or Wi-Fi. The running app verifies the

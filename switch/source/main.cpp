@@ -36,7 +36,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.14";
+constexpr const char* companionVersion = "1.19";
 constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
@@ -306,7 +306,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&storage=1&artwork=1&deletion=1&saves=1";
+        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1";
 }
 
 struct Status {
@@ -359,7 +359,9 @@ const char* phaseLabel(std::string_view phase) {
     if (phase == "import-ticket") return "Importing ticket";
     if (phase == "commit") return "Registering title";
     if (phase == "copy-file") return "Writing file to the SD card";
+    if (phase == "copy-folder") return "Writing folder to the SD card";
     if (phase == "save-file") return "Saving file";
+    if (phase == "save-folder") return "Saving folder";
     if (phase == "update-companion") return "Replacing the companion NRO";
     return "Preparing package";
 }
@@ -405,8 +407,8 @@ void drawJobRow(const char* leftLabel, const std::string& leftValue,
            leftLabel, leftValue.c_str(), logColor, reset, rightLabel, rightValue.c_str());
 }
 
-std::string displayRate(uint64_t bytesPerSecond) {
-    return bytesPerSecond ? byteSize(bytesPerSecond) + "/s" : "-";
+std::string displayRate(uint64_t bytesPerSecond, bool measured = false) {
+    return bytesPerSecond || measured ? byteSize(bytesPerSecond) + "/s" : "-";
 }
 
 void drawJob(const char* heading, const Status& event, std::string_view message,
@@ -422,17 +424,21 @@ void drawJob(const char* heading, const Status& event, std::string_view message,
         printf("%s%s%s\n", logColor, consoleFilename(event.item, width).c_str(), reset);
     }
     const bool showFile = running && event.total > 0;
+    const bool folder = std::string_view(event.phase) == "copy-folder";
+    const bool copying = folder || std::string_view(event.phase) == "copy-file";
     if (showFile || event.contentTotal) {
         printf("\n");
-        if (showFile) drawProgressBar("File", event.written, event.total);
+        if (showFile) drawProgressBar(folder ? "Folder" : "File", event.written, event.total);
         if (event.contentTotal) drawProgressBar("Content", event.contentDone, event.contentTotal);
     }
     printf("\n");
     if (running) {
         const auto eta = event.rate && event.written < event.total
             ? timeSpan(1 + (event.total - event.written - 1) / event.rate) : "-";
-        drawJobRow("Processing", displayRate(event.rate), "File ETA", eta);
-        drawJobRow("Transfer", displayRate(event.receiveRate), "Elapsed", timeSpan(event.elapsed));
+        const bool measured = copying && event.elapsed > 0;
+        drawJobRow(copying ? "SD write" : "Processing", displayRate(event.rate, measured),
+                   folder ? "Folder ETA" : "File ETA", eta);
+        drawJobRow("Transfer", displayRate(event.receiveRate, measured), "Elapsed", timeSpan(event.elapsed));
     } else {
         drawJobRow("Elapsed", timeSpan(event.elapsed), "Destination", event.destination);
     }
@@ -645,7 +651,7 @@ private:
         mutexUnlock(&progressMutex_);
         const auto now = Clock::now();
         event.elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - started_).count();
-        event.received = source_.bytesReceived();
+        event.received = source_.transferBytesReceived();
         event.sourceSize = source_.size();
         if (now - processedAt_ >= std::chrono::seconds(1)) {
             processedRate_ = event.written >= processedSample_ ?
@@ -796,36 +802,66 @@ Status install(SessionClient& http, const std::string& job, StorageId target, st
     return result;
 }
 
-Status copyFile(SessionClient& client, const std::string& job, uint64_t size, const std::string& destination,
-                std::string_view digest, PadState& pad) {
+Status copyToSD(SessionClient& client, const std::string& job, uint64_t size, const std::string& destination,
+                std::string_view digest, bool folder, bool overwrite, PadState& pad) {
+    const auto started = Clock::now();
     const auto url = job + "/status";
     const bool update = !digest.empty();
     const auto slash = destination.find_last_of('/');
     const auto name = std::string_view(destination).substr(slash == std::string::npos ? 0 : slash + 1);
-    HttpFileSource file(client, job + "/package");
-    InstallObserver observer(client, file, url, pad, StorageId::SdCard, name,
-                             update ? "Updating companion" : "Receiving file", true);
-    observer.setPhase("copy-file", false, size);
+    HttpFileSource file(client, job + "/package", /*copyMode=*/true);
+    const auto heading = update ? "Updating companion" : folder ? "Receiving folder" : "Receiving file";
+    InstallObserver observer(client, file, url, pad, StorageId::SdCard, name, heading, true);
+    observer.setPhase(folder ? "copy-folder" : "copy-file", false, size);
     observer.startReporting();
-    std::string error = "Could not read file from NXKit";
+    client.cancelRangesWhen(+[](void* state) {
+        return static_cast<InstallObserver*>(state)->physicalCancel();
+    }, &observer);
+    file.cancelWaitWhen(+[](void* state) {
+        return static_cast<InstallObserver*>(state)->shouldCancel();
+    }, &observer);
+    std::string error = folder ? "Could not read folder from NXKit" : "Could not read file from NXKit";
+    bool archiveFailed = false;
+    nxkit::FileReplacement replacement;
     if (!observer.shouldCancel() && (size == 0 || file.probe())) {
-        error = nxkit::receiveFile(file, size, destination, digest,
-            [&](uint64_t bytes) {
-                observer.onBytesProcessed(bytes, size);
-                return !observer.shouldCancel();
-            }, [&] {
-                observer.setPhase(update ? "update-companion" : "save-file", true);
-            });
+        const auto progress = [&](uint64_t bytes) {
+            observer.onBytesProcessed(bytes, size);
+            return !observer.shouldCancel();
+        };
+        const auto finalizing = [&] {
+            observer.setPhase(update ? "update-companion" : folder ? "save-folder" : "save-file", true);
+        };
+        if (folder) {
+            error = nxkit::receiveFolder(file, size, destination, archiveFailed, progress, finalizing);
+        } else {
+            error = nxkit::receiveFile(file, size, destination, digest, progress, finalizing, overwrite ? &replacement : nullptr);
+        }
     }
+    file.close();
+    client.cancelRangesWhen(nullptr, nullptr);
     auto result = observer.result();
+    const auto elapsed = std::chrono::duration<double>(Clock::now() - started).count();
+    const auto fetchWait = std::chrono::duration<double>(file.fetchWaitTime()).count();
+    char timings[192];
+    std::snprintf(timings, sizeof timings,
+                  "Copy timings: %.2fs elapsed, %.2fs waiting for data, %zu range requests, %zu range readers, %llu bytes received",
+                  elapsed, fetchWait, file.fetchCount(), file.rangeReaders(),
+                  static_cast<unsigned long long>(file.transferBytesReceived()));
+    result.diagnostic = timings;
     if (error.empty()) {
-        result.state = "complete";
-        result.message = update ? "Companion updated. Exit and reopen it from Homebrew Menu." : "File saved to the SD card";
+        result.state = archiveFailed || !replacement.warning.empty() ? "partial" : "complete";
+        if (folder) {
+            result.message = archiveFailed ? "Folder saved, but the Switch could not set its archive bit" : "Folder saved to the SD card";
+        } else if (replacement.replaced) {
+            result.message = replacement.warning.empty() ? "File replaced on the SD card" : std::move(replacement.warning);
+        } else {
+            result.message = update ? "Companion updated. Exit and reopen it from Homebrew Menu." : "File saved to the SD card";
+        }
         return result;
     }
     result.message = std::move(error);
     result.state = observer.canceled() ? "canceled" : "failed";
-    if (observer.canceled()) result.message = "File transfer canceled";
+    if (observer.canceled()) result.message = folder ? "Folder transfer canceled" : "File transfer canceled";
     if (observer.connectionLost()) result.message = "Lost the connection to NXKit";
     return result;
 }
@@ -1098,9 +1134,12 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                             showResult();
                         }
                     }
-                } else if (action.substr(0, 5) == "copy " || action.substr(0, 7) == "update ") {
+                } else if (action.substr(0, 5) == "copy " || action.substr(0, 7) == "update " ||
+                           action.substr(0, 12) == "copy-folder " || action.substr(0, 13) == "copy-replace ") {
                     const bool update = action.front() == 'u';
-                    action.remove_prefix(update ? 7 : 5);
+                    const bool folder = action.substr(0, 12) == "copy-folder ";
+                    const bool overwrite = action.substr(0, 13) == "copy-replace ";
+                    action.remove_prefix(action.find(' ') + 1);
                     const auto space = action.find(' '), newline = action.find('\n');
                     uint64_t size = 0;
                     if (space < newline && newline != std::string_view::npos &&
@@ -1114,8 +1153,8 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                             pendingResult.message = "Invalid companion update information";
                         } else {
                             transferSleepGuard.emplace();
-                            pendingResult = copyFile(http, job, size, update ? nroPath : std::string(detail),
-                                                     update ? detail : std::string_view{}, pad);
+                            pendingResult = copyToSD(http, job, size, update ? nroPath : std::string(detail),
+                                                     update ? detail : std::string_view{}, folder, overwrite, pad);
                         }
                         pendingResultUrl = job + "/status";
                         nextStorage = Clock::time_point{};
@@ -1393,7 +1432,11 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
 }
 
 void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const std::string& nroPath, std::string& notice) {
-    const Result rc = socketInitializeDefault();
+    auto config = *socketGetDefaultInitConfig();
+    config.tcp_rx_buf_size = std::max(config.tcp_rx_buf_size, 256u * 1024);
+    config.tcp_rx_buf_max_size = std::max(config.tcp_rx_buf_max_size, 1024u * 1024);
+    Result rc = socketInitialize(&config);
+    if (R_FAILED(rc)) rc = socketInitializeDefault();
     if (R_FAILED(rc)) {
         char message[80];
         std::snprintf(message, sizeof message, "Network initialization failed (0x%08x).", rc);

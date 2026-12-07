@@ -32,6 +32,8 @@ type Device struct {
 	Firmware    string
 	Mode        string
 	FileCopy    bool
+	FileReplace bool
+	FolderCopy  bool
 	Storage     bool
 	Artwork     bool
 	Deletion    bool
@@ -310,6 +312,14 @@ func (s *Session) queue(pkg *Package, action, target string) error {
 		pkg.Close()
 		return errors.New("update NXKit Companion to send files")
 	}
+	if action == "copy-folder" && !s.device.FolderCopy {
+		pkg.Close()
+		return errors.New("use NXKit Companion 1.15 or newer to send folders")
+	}
+	if action == "copy-replace" && !s.device.FileReplace {
+		pkg.Close()
+		return errors.New("use NXKit Companion 1.19 or newer to overwrite files")
+	}
 	s.pkg = pkg
 	s.job = Job{ID: s.job.ID + 1, Action: action, Name: pkg.Name, Target: target, State: "queued", SourceSize: uint64(pkg.Size())}
 	s.note(jobLabel(action) + " queued")
@@ -374,6 +384,7 @@ func (s *Session) attachPeer(r *http.Request) {
 	s.device = Device{
 		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
+		FolderCopy: r.PostFormValue("foldercopy") == "1", FileReplace: r.PostFormValue("filereplace") == "1",
 		Storage: r.PostFormValue("storage") == "1",
 		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
 		SaveBackups: r.PostFormValue("saves") == "1",

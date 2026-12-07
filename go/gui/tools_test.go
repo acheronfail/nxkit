@@ -509,7 +509,7 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		send := findVisibleButtonByText(t, tab, "Send files")
 		require.True(t, positionInObject(driver.AbsolutePositionForObject(send).Add(fyne.NewPos(5, 5)), pickerScroll))
 		drop(send, replacement)
-		requireTabLabel(t, tab, "No file selected")
+		requireTabLabel(t, tab, "No file or folder selected")
 		requireTabLabel(t, tab, "Connect a Switch to send files.")
 	}
 }

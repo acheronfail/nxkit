@@ -88,3 +88,17 @@ func TestSwitchProgressUsesExistingMonospaceForReadouts(t *testing.T) {
 	require.Equal(t, theme.DefaultTheme().Font(fyne.TextStyle{}), theme.Font(fyne.TextStyle{}))
 	require.Equal(t, fyne.MeasureText("11:11:11", 13, style).Width, fyne.MeasureText("99:59:59", 13, style).Width)
 }
+
+func TestSwitchCopyProgressShowsMeasuredIdleRate(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools := &switchTools{}
+	panel := tools.jobFeedback(&fileToolPane{}, true)
+	tools.render[0](switchlink.Snapshot{Connected: true, Job: switchlink.Job{
+		ID: 1, Action: "copy-folder", State: "running", Phase: "copy-folder", Name: "split",
+		Total: 8 << 20, Written: 1 << 20,
+		Progress: switchlink.JobProgress{Reported: true, Elapsed: 2, ReceiveRate: 2 << 20},
+	}})
+	requireTabLabel(t, panel, "SD write")
+	requireTabLabel(t, panel, "0 B/s")
+	requireTabLabel(t, panel, progressRate(2<<20, true))
+}

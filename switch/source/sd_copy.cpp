@@ -14,6 +14,8 @@
 namespace nxkit {
 namespace {
 
+constexpr size_t copyChunkSize = 1024 * 1024;
+
 bool validPath(std::string_view path) {
     if (path.empty() || path.size() > 384) return false;
     while (true) {
@@ -80,6 +82,100 @@ bool writeAll(int file, const u8* data, size_t length) {
     return true;
 }
 
+void finishFile(int file, std::string& error) {
+    if (error.empty() && fsync(file) != 0) error = "Could not flush the file to the SD card";
+    if (close(file) != 0 && error.empty()) error = "Could not close the file on the SD card";
+}
+
+std::string publishFile(const std::string& staged, const std::string& destination, FileReplacement* replacement) {
+    struct stat existing{};
+    if (lstat(destination.c_str(), &existing) != 0) {
+        if (errno == ENOENT && std::rename(staged.c_str(), destination.c_str()) == 0) return {};
+        return "Could not save the file to the SD card";
+    }
+    if (!replacement) return "A file or folder with this name already exists on the SD card";
+    if (!S_ISREG(existing.st_mode)) return "The SD destination is a folder or another non-file item";
+
+    // Horizon requires the destination to be absent before renaming a file.
+    const auto backup = staged + ".previous";
+    if (lstat(backup.c_str(), &existing) == 0 || errno != ENOENT ||
+        std::rename(destination.c_str(), backup.c_str()) != 0) return "Could not save the original file before replacing it";
+
+    const auto recovery = "The original is saved beside the destination as " + backup.substr(backup.find_last_of('/') + 1) + '.';
+    if (std::rename(staged.c_str(), destination.c_str()) != 0) {
+        if (std::rename(backup.c_str(), destination.c_str()) == 0) return "Could not replace the file. The original was restored.";
+        return "Could not replace the file. " + recovery;
+    }
+    replacement->replaced = true;
+    if (std::remove(backup.c_str()) != 0) replacement->warning = "File replaced. " + recovery;
+    return {};
+}
+
+class FolderStream {
+public:
+    explicit FolderStream(dbi::io::ContentSource& source) : source_(source), buffer_(copyChunkSize) {}
+
+    bool read(void* destination, size_t length) {
+        auto* out = static_cast<u8*>(destination);
+        while (length) {
+            if (!available()) return false;
+            const size_t count = std::min(length, end_ - start_);
+            std::memcpy(out, buffer_.data() + start_, count);
+            consume(count);
+            out += count;
+            length -= count;
+        }
+        return true;
+    }
+
+    std::string writeFile(const std::string& path, uint64_t size,
+                          const std::function<bool(uint64_t)>& progress) {
+        const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (file < 0) return "Could not create a file on the SD card";
+        std::string error;
+        while (size) {
+            if (!progress(position_)) {
+                error = "Folder transfer canceled";
+                break;
+            }
+            if (!available()) {
+                error = "Could not read folder data from NXKit";
+                break;
+            }
+            const size_t count = std::min<uint64_t>(size, end_ - start_);
+            if (!writeAll(file, buffer_.data() + start_, count)) {
+                error = "Could not write to the SD card";
+                break;
+            }
+            consume(count);
+            size -= count;
+        }
+        finishFile(file, error);
+        return error;
+    }
+
+    uint64_t position() const { return position_; }
+
+private:
+    bool available() {
+        if (start_ != end_) return true;
+        start_ = 0;
+        const auto count = std::min<uint64_t>(buffer_.size(), source_.size() - position_);
+        end_ = count ? source_.readSequential(buffer_.data(), position_, count, source_.size()) : 0;
+        return end_ != 0;
+    }
+
+    void consume(size_t count) {
+        start_ += count;
+        position_ += count;
+    }
+
+    dbi::io::ContentSource& source_;
+    std::vector<u8> buffer_;
+    uint64_t position_ = 0;
+    size_t start_ = 0, end_ = 0;
+};
+
 bool digestMatches(Sha256Context& hash, std::string_view expected) {
     u8 value[32];
     sha256ContextGetHash(&hash, value);
@@ -136,18 +232,20 @@ bool listSdFolders(std::string_view relativePath, std::vector<std::string>& fold
 std::string receiveFile(dbi::io::ContentSource& source, uint64_t size,
                         const std::string& relativePath, std::string_view updateDigest,
                         const std::function<bool(uint64_t)>& progress,
-                        const std::function<void()>& finalizing) {
+                        const std::function<void()>& finalizing, FileReplacement* replacement) {
+    if (replacement) *replacement = {};
     if (!validPath(relativePath)) return "Invalid SD card path";
     if (source.size() != size) return "File size changed during transfer";
     const bool update = !updateDigest.empty();
     const std::string destination = "sdmc:/" + relativePath;
     struct stat existing{};
-    const bool exists = stat(destination.c_str(), &existing) == 0;
+    const bool exists = lstat(destination.c_str(), &existing) == 0;
     if (update) {
         if (!exists || !S_ISREG(existing.st_mode) || !isCompanion(destination, existing.st_size))
             return "Could not locate the running NXKit Companion NRO";
     } else if (exists) {
-        return "A file with this name already exists on the SD card";
+        if (!replacement) return "A file or folder with this name already exists on the SD card";
+        if (!S_ISREG(existing.st_mode)) return "The SD destination is a folder or another non-file item";
     }
     if (!makeDirectories(destination)) return "Could not create the SD destination folder";
 
@@ -159,26 +257,27 @@ std::string receiveFile(dbi::io::ContentSource& source, uint64_t size,
     Sha256Context hash{};
     if (update) sha256ContextCreate(&hash);
     std::string error;
-    std::vector<u8> bytes(256 * 1024);
+    std::vector<u8> bytes(copyChunkSize);
     uint64_t offset = 0;
     while (progress(offset) && offset < size) {
         const auto count = static_cast<size_t>(std::min<uint64_t>(bytes.size(), size - offset));
-        if (source.read(bytes.data(), offset, count) != count) {
+        const auto received = source.readSequential(bytes.data(), offset, count, size);
+        if (received == 0) {
             error = "Could not read file data from NXKit";
             break;
         }
-        if (!writeAll(file, bytes.data(), count)) {
+        if (!writeAll(file, bytes.data(), received)) {
             error = "Could not write to the SD card";
             break;
         }
-        if (update) sha256ContextUpdate(&hash, bytes.data(), count);
-        offset += count;
+        if (update) sha256ContextUpdate(&hash, bytes.data(), received);
+        offset += received;
     }
     if (error.empty() && (offset != size || !progress(offset))) error = "File transfer canceled";
-    if (error.empty() && fsync(file) != 0) error = "Could not flush the file to the SD card";
-    if (close(file) != 0 && error.empty()) error = "Could not close the file on the SD card";
+    finishFile(file, error);
     if (error.empty() && update && (!digestMatches(hash, updateDigest) || !isCompanion(staged, size)))
         error = "The received file is not a valid NXKit Companion update";
+    if (error.empty() && replacement && !progress(offset)) error = "File transfer canceled";
 
     if (error.empty()) {
         finalizing();
@@ -195,12 +294,74 @@ std::string receiveFile(dbi::io::ContentSource& source, uint64_t size,
             } else {
                 std::remove(backup.c_str());
             }
-        } else if (stat(destination.c_str(), &existing) == 0 ||
-                   std::rename(staged.c_str(), destination.c_str()) != 0) {
-            error = "The destination already exists or could not be saved";
+        } else {
+            error = publishFile(staged, destination, replacement);
         }
     }
     if (!error.empty()) std::remove(staged.c_str());
+    return error;
+}
+
+std::string receiveFolder(dbi::io::ContentSource& source, uint64_t size,
+                          const std::string& relativePath, bool& archiveFailed,
+                          const std::function<bool(uint64_t)>& progress,
+                          const std::function<void()>& finalizing) {
+    archiveFailed = false;
+    if (!validPath(relativePath)) return "Invalid SD card path";
+    if (size != source.size()) return "Folder size changed during transfer";
+    const std::string destination = "sdmc:/" + relativePath;
+    struct stat existing{};
+    if (stat(destination.c_str(), &existing) == 0) return "The SD destination already exists";
+    auto* fs = fsdevGetDeviceFileSystem("sdmc");
+    if (!fs) return "Could not open the SD card";
+
+    FolderStream stream(source);
+    u8 archive = 0;
+    if (!stream.read(&archive, sizeof archive) || archive > 1) return "Invalid folder header";
+    if (!makeDirectories(destination)) return "Could not create the SD destination folder";
+    const auto parent = destination.substr(0, destination.find_last_of('/') + 1);
+    const auto staged = parent + ".nxkit-" + std::to_string(armGetSystemTick()) + ".part";
+    if (mkdir(staged.c_str(), 0777) != 0) return "Could not create a temporary folder on the SD card";
+
+    const auto extract = [&]() -> std::string {
+        while (progress(stream.position())) {
+            u8 lengthBytes[2], sizeBytes[8];
+            if (!stream.read(lengthBytes, sizeof lengthBytes)) return "Could not read folder data from NXKit";
+            const auto length = readLE(lengthBytes, sizeof lengthBytes);
+            if (length == 0) {
+                if (stream.position() != size) return "Unexpected data after the end of the folder";
+                return progress(size) ? "" : "Folder transfer canceled";
+            }
+            if (relativePath.size() + 1 + length > 384) return "Invalid SD card path";
+            std::string name(length, '\0');
+            if (!stream.read(sizeBytes, sizeof sizeBytes) || !stream.read(name.data(), name.size()))
+                return "Could not read folder data from NXKit";
+            if (!validPath(name)) return "Invalid SD card path";
+            const auto entrySize = readLE(sizeBytes, sizeof sizeBytes);
+            const auto path = staged + '/' + name;
+            if (entrySize == UINT64_MAX) {
+                if (mkdir(path.c_str(), 0777) != 0) return "Could not create a folder on the SD card";
+            } else {
+                if (entrySize > size - stream.position()) return "Invalid folder file size";
+                auto error = stream.writeFile(path, entrySize, progress);
+                if (!error.empty()) return error;
+            }
+        }
+        return "Folder transfer canceled";
+    };
+
+    auto error = extract();
+    if (error.empty()) {
+        finalizing();
+        // Keep the folder staged until every part is saved. The filesystem's
+        // directory rename rejects an existing destination.
+        if (R_SUCCEEDED(fsFsRenameDirectory(fs, staged.c_str() + 5, destination.c_str() + 5))) {
+            archiveFailed = archive && R_FAILED(fsdevSetConcatenationFileAttribute(destination.c_str()));
+            return {};
+        }
+        error = "The SD destination already exists or could not be saved";
+    }
+    if (R_FAILED(fsdevDeleteDirectoryRecursively(staged.c_str()))) error += ". Could not remove the temporary folder.";
     return error;
 }
 

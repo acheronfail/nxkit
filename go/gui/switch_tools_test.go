@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -100,7 +102,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	install.drop("example.nsz")
 	copyFile.drop("example.nro")
 	requireTabLabel(t, install.region, "No package selected")
-	requireTabLabel(t, copyFile.region, "No file selected")
+	requireTabLabel(t, copyFile.region, "No file or folder selected")
 	require.False(t, findVisibleButtonByText(t, install.region, "Connect USB").Disabled())
 
 	s := switchlink.Snapshot{Transport: "Wi-Fi", Paired: true, Connected: true}
@@ -182,6 +184,67 @@ func TestInstallPackageSpaceCheckShowsActivityWhilePending(t *testing.T) {
 	checkActivity(true)
 	s.Transport, s.Connected = "", false
 	checkActivity(false)
+}
+
+func TestSendFilesSelectsFoldersFromPickerAndDrop(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	folder := t.TempDir()
+	file := filepath.Join(folder, "00")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	deps := defaultToolsTabDependencies()
+	deps.chooseFolder = func(title string, pick func(string)) {
+		require.Equal(t, "Choose a folder to send", title)
+		pick(folder)
+	}
+	tools, _, _, pane := newSwitchTools(deps)
+	choose := findVisibleButtonByText(t, pane.region, "Choose folder…")
+	findOverwrite := func() *widget.Check {
+		var overwrite *widget.Check
+		visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
+			if check, ok := object.(*widget.Check); ok && check.Text == "Overwrite existing file" {
+				overwrite = check
+			}
+		})
+		return overwrite
+	}
+	render := func(device switchlink.Device) {
+		s := switchlink.Snapshot{Connected: true, Device: device}
+		tools.snapshot = s
+		for _, update := range tools.render {
+			update(s)
+		}
+	}
+	device := switchlink.Device{FileCopy: true}
+	render(device)
+	require.True(t, choose.Disabled())
+	pane.drop(folder)
+	requireTabLabel(t, pane.region, "No file or folder selected")
+
+	device.FolderCopy = true
+	render(device)
+	require.False(t, choose.Disabled())
+	test.Tap(choose)
+	render(device)
+	requireTabLabel(t, pane.region, folder)
+	require.False(t, findVisibleButtonByText(t, pane.region, "Send folder").Disabled())
+
+	pane.drop(file)
+	render(device)
+	requireTabLabel(t, pane.region, file)
+	require.False(t, findVisibleButtonByText(t, pane.region, "Send file").Disabled())
+	require.Nil(t, findOverwrite())
+	device.FileReplace = true
+	render(device)
+	overwrite := findOverwrite()
+	require.NotNil(t, overwrite)
+	require.False(t, overwrite.Checked)
+	test.Tap(overwrite)
+	require.True(t, overwrite.Checked)
+	pane.drop(folder)
+	render(device)
+	require.False(t, findVisibleButtonByText(t, pane.region, "Send folder").Disabled())
+	require.False(t, overwrite.Visible())
+	require.False(t, overwrite.Checked)
 }
 
 func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {

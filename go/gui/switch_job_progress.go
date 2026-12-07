@@ -79,8 +79,8 @@ func progressBytes(bytes uint64) string {
 	return formatBytes(int64(min(bytes, math.MaxInt64)))
 }
 
-func progressRate(rate uint64) string {
-	if rate == 0 {
+func progressRate(rate uint64, measured bool) string {
+	if rate == 0 && !measured {
 		return missingProgress
 	}
 	return progressBytes(rate) + "/s"
@@ -111,8 +111,12 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Registering title"
 		case "copy-file":
 			phase = "Copying file to the SD card"
+		case "copy-folder":
+			phase = "Copying folder to the SD card"
 		case "save-file":
 			phase = "Saving file"
+		case "save-folder":
+			phase = "Saving folder"
 		case "update-companion":
 			phase = "Replacing the companion NRO"
 		case "save-export":
@@ -141,8 +145,12 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		}
 	})
 	heading := "Install progress"
+	meterHeading, etaHeading := "Current file", "File ETA"
+	workHeading := "Processing"
 	if fileCopy {
 		heading = "File transfer"
+		meterHeading, etaHeading = "Transfer progress", "ETA"
+		workHeading = "SD write"
 	}
 	phaseLabel := switchProgressLabel("")
 	phaseLabel.TextStyle.Bold = true
@@ -150,7 +158,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 	jobName := newPathLabel(missingProgress)
 	currentFile := newPathLabel(missingProgress)
 	overall := newSwitchProgressMeter("Package content")
-	file := newSwitchProgressMeter("Current file", currentFile)
+	file := newSwitchProgressMeter(meterHeading, currentFile)
 	result := toolText("")
 	result.Hide()
 
@@ -167,8 +175,8 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		return caption, value
 	}
 	_, elapsed := addMetric("Elapsed")
-	_, eta := addMetric("File ETA")
-	_, workRate := addMetric("Processing")
+	_, eta := addMetric(etaHeading)
+	_, workRate := addMetric(workHeading)
 	_, receiveRate := addMetric("Transfer")
 	_, received := addMetric("Received")
 	_, source := addMetric("Source size")
@@ -189,7 +197,8 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 
 	t.render = append(t.render, func(s switchlink.Snapshot) {
 		job := s.Job
-		isCopy := job.Action == "copy" || job.Action == "update"
+		isFolder := job.Action == "copy-folder"
+		isCopy := isFolder || job.Action == "copy" || job.Action == "copy-replace" || job.Action == "update"
 		visible := job.ID != 0 && (fileCopy && isCopy || !fileCopy && job.Action == "install")
 		wasVisible := panel.Visible()
 		if !visible {
@@ -208,7 +217,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 
 		active := job.Active()
 		finishing := job.Phase == "import-ticket" || job.Phase == "commit" ||
-			job.Phase == "save-file" || job.Phase == "update-companion"
+			job.Phase == "save-file" || job.Phase == "save-folder" || job.Phase == "update-companion"
 		setToolEnabled(cancel, s.Connected && active && !job.Canceling && !finishing)
 		message, phase, importance := switchJobState(job, s.Connected)
 		setLabel(jobName, job.Name)
@@ -242,7 +251,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 			overall.update(progress.ContentDone, progress.ContentTotal, counts, waiting && job.Total == 0)
 		}
 		written, total := job.Written, job.Total
-		if isCopy && job.State == "complete" {
+		if isCopy && (job.State == "complete" || job.State == "partial") {
 			written, total = job.SourceSize, job.SourceSize
 		}
 		file.update(written, total, "", fileCopy && waiting && !finishing)
@@ -259,10 +268,13 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 			}
 		}
 		if waiting && !finishing {
-			receiveRateText = progressRate(progress.ReceiveRate)
-			if total > written && progress.Rate > 0 {
-				workText = progressRate(progress.Rate)
-				etaText = progressDuration(1 + (total-written-1)/progress.Rate)
+			measured := isCopy && progress.Reported && progress.Elapsed > 0
+			receiveRateText = progressRate(progress.ReceiveRate, measured)
+			if total > written {
+				workText = progressRate(progress.Rate, measured)
+				if progress.Rate > 0 {
+					etaText = progressDuration(1 + (total-written-1)/progress.Rate)
+				}
 			}
 		}
 		if job.SourceSize > 0 || (isCopy && progress.Reported) {
