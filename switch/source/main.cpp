@@ -10,6 +10,7 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +32,9 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* companionVersion = "1.8";
+constexpr size_t addressInputLimit = 272;
+constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
+constexpr char lastAddressBackup[] = "sdmc:/switch/nxkit/last-address.txt.bak";
 
 std::string encode(std::string_view value) {
     constexpr char hex[] = "0123456789ABCDEF";
@@ -76,24 +80,25 @@ struct WiFiTarget {
     std::string origin;
     std::string name;
     std::string pin;
+    std::string address;
 };
 
-WiFiTarget manualTarget(const std::string& value) {
-    const auto colon = value.find(':'), slash = value.find('/');
-    if (colon == std::string::npos) return {};
-    auto host = value.substr(0, colon);
-    if (!nxkit::validHostname(host)) return {};
-    auto portText = std::string_view(value).substr(colon + 1);
-    std::string pin;
-    if (slash != std::string::npos) {
-        if (slash <= colon) return {};
-        portText = portText.substr(0, slash - colon - 1);
-        pin = value.substr(slash + 1);
-        if (!validPIN(pin)) return {};
-    }
-    uint64_t port = 0;
-    if (!idNumber(portText, port) || port > 65535) return {};
+bool parseWiFiAddress(std::string_view value, std::string_view& host, uint64_t& port) {
+    const auto colon = value.find(':');
+    if (colon == std::string_view::npos) return false;
+    host = value.substr(0, colon);
+    return nxkit::validHostname(host) && idNumber(value.substr(colon + 1), port) && port <= 65535;
+}
 
+WiFiTarget manualTarget(std::string_view value) {
+    const auto slash = value.find('/');
+    const auto pin = slash == std::string_view::npos ? std::string_view{} : value.substr(slash + 1);
+    if (slash != std::string_view::npos && !validPIN(pin)) return {};
+    std::string_view hostname;
+    uint64_t port = 0;
+    if (!parseWiFiAddress(value.substr(0, slash), hostname, port)) return {};
+
+    std::string host(hostname);
     lowercase(host);
     auto address = host;
     if (host.size() > 6 && (host.compare(host.size() - 6, 6, ".local") == 0 ||
@@ -101,7 +106,8 @@ WiFiTarget manualTarget(const std::string& value) {
         auto resolved = nxkit::resolveLocalName(host);
         if (!resolved.empty()) address = std::move(resolved);
     }
-    return {"http://" + address + ":" + std::to_string(port), host, pin};
+    const auto portSuffix = ':' + std::to_string(port);
+    return {"http://" + address + portSuffix, host, std::string(pin), host + portSuffix};
 }
 
 bool enterText(const char* header, const char* guide, size_t limit, std::string& value, bool pin = false) {
@@ -804,7 +810,8 @@ WiFiTarget findDesktop(PadState& pad, std::string& notice) {
     size_t selection = 0;
     if (!chooseComputer(computers, pad, selection)) return {};
     const auto& computer = computers[selection];
-    return {"http://" + computer.address + ":" + std::to_string(computer.port), computer.name, {}};
+    const auto address = computer.address + ':' + std::to_string(computer.port);
+    return {"http://" + address, computer.name, {}, address};
 }
 
 std::string pairingMAC(std::string_view key, std::string_view message) {
@@ -835,20 +842,65 @@ std::string rememberedKey(std::string_view id) {
     return {key, size};
 }
 
-bool rememberKey(std::string_view id, std::string_view key) {
+bool writeSetting(const char* path, std::string_view value) {
     mkdir("sdmc:/switch/nxkit", 0777);
+    FILE* file = std::fopen(path, "wb");
+    if (!file) return false;
+    const bool written = std::fwrite(value.data(), 1, value.size(), file) == value.size();
+    const bool closed = std::fclose(file) == 0;
+    return written && closed;
+}
+
+bool rememberKey(std::string_view id, std::string_view key) {
     const auto path = pairingPath(id);
     const auto temp = path + ".tmp";
-    FILE* file = std::fopen(temp.c_str(), "wb");
-    if (!file) return false;
-    const bool written = std::fwrite(key.data(), 1, key.size(), file) == key.size();
-    const bool closed = std::fclose(file) == 0;
-    if (written && closed && std::rename(temp.c_str(), path.c_str()) == 0) return true;
+    if (writeSetting(temp.c_str(), key) && std::rename(temp.c_str(), path.c_str()) == 0) return true;
     std::remove(temp.c_str());
     return false;
 }
 
-void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std::string& nroPath, std::string& notice) {
+std::string readWiFiAddress(const char* path) {
+    FILE* file = std::fopen(path, "rb");
+    if (!file) return {};
+    char bytes[addressInputLimit + 1];
+    const size_t size = std::fread(bytes, 1, sizeof bytes, file);
+    const bool complete = std::feof(file) && !std::ferror(file);
+    std::fclose(file);
+    std::string_view host;
+    uint64_t port = 0;
+    const std::string_view value(bytes, size);
+    if (!complete || !parseWiFiAddress(value, host, port)) return {};
+    return std::string(value);
+}
+
+std::string rememberedAddress() {
+    auto address = readWiFiAddress(lastAddressPath);
+    if (address.empty()) address = readWiFiAddress(lastAddressBackup);
+    return address;
+}
+
+bool keepPreviousAddress() {
+    // Horizon requires the destination to be clear before renaming a file.
+    // Keep the previous address readable if the update is interrupted.
+    struct stat existing{};
+    if (stat(lastAddressPath, &existing) != 0) return errno == ENOENT;
+    if (!S_ISREG(existing.st_mode)) return false;
+    if (std::remove(lastAddressBackup) != 0 && errno != ENOENT) return false;
+    return std::rename(lastAddressPath, lastAddressBackup) == 0;
+}
+
+bool rememberAddress(std::string_view address) {
+    constexpr char temp[] = "sdmc:/switch/nxkit/last-address.txt.tmp";
+    if (writeSetting(temp, address) && keepPreviousAddress() && std::rename(temp, lastAddressPath) == 0) {
+        std::remove(lastAddressBackup);
+        return true;
+    }
+    std::remove(temp);
+    return false;
+}
+
+void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std::string& nroPath,
+              std::string& lastAddress, std::string& notice) {
     draw("Connecting to NXKit", "Checking for a remembered pairing.", "");
     char identity[80];
     HttpResponse response;
@@ -901,13 +953,16 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
         return;
     }
     const bool remembered = cached || rememberKey(id, proof);
+    lastAddress = std::move(target.address);
+    const bool addressSaved = rememberAddress(lastAddress);
     runSession(http, target.origin + "/v1/session/" + token, pad, nroPath,
-               remembered ? "Use Browse installed titles or Install titles on the computer." :
-                            "Connected. The pairing could not be saved to the SD card.");
+               !remembered ? "Connected. The pairing could not be saved to the SD card." :
+               !addressSaved ? "Connected. The Wi-Fi address could not be saved to the SD card." :
+                               "Use Browse installed titles or Install titles on the computer.");
     notice = "Session ended. Choose a connection to start again.";
 }
 
-void connectWiFi(PadState& pad, bool discover, std::string& address, const std::string& nroPath, std::string& notice) {
+void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const std::string& nroPath, std::string& notice) {
     const Result rc = socketInitializeDefault();
     if (R_FAILED(rc)) {
         char message[80];
@@ -919,13 +974,16 @@ void connectWiFi(PadState& pad, bool discover, std::string& address, const std::
         WiFiTarget target;
         if (discover) {
             target = findDesktop(pad, notice);
-        } else if (enterText("NXKit pairing address", "Enter a hostname or IP and port.", 272, address)) {
-            target = manualTarget(address);
-            if (target.origin.empty()) notice = "Enter the hostname or IP address and port shown in NXKit.";
+        } else {
+            auto address = lastAddress;
+            if (enterText("NXKit pairing address", "Enter a hostname or IP and port.", addressInputLimit, address)) {
+                target = manualTarget(address);
+                if (target.origin.empty()) notice = "Enter the hostname or IP address and port shown in NXKit.";
+            }
         }
         if (!target.origin.empty()) {
             CurlHttpClient http(4);
-            pairWiFi(http, std::move(target), pad, nroPath, notice);
+            pairWiFi(http, std::move(target), pad, nroPath, lastAddress, notice);
         }
     }
     socketExit();
@@ -941,7 +999,8 @@ int main(int argc, char** argv) {
     padInitializeDefault(&pad);
 
     constexpr char startNotice[] = "Open Tools > Connected Switch in NXKit on your computer.";
-    std::string address, notice = startNotice;
+    auto lastAddress = rememberedAddress();
+    std::string notice = startNotice;
     bool redraw = true;
     while (appletMainLoop()) {
         if (redraw) {
@@ -956,7 +1015,7 @@ int main(int argc, char** argv) {
         if (buttons & HidNpadButton_Y) {
             connectUSB(pad, nroPath, notice);
         } else if (buttons & (HidNpadButton_A | HidNpadButton_X)) {
-            connectWiFi(pad, (buttons & HidNpadButton_A) != 0, address, nroPath, notice);
+            connectWiFi(pad, (buttons & HidNpadButton_A) != 0, lastAddress, nroPath, notice);
         } else {
             continue;
         }

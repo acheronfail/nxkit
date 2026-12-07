@@ -21,6 +21,7 @@ import (
 
 const (
 	protocol     = "1"
+	wifiPort     = "49827"
 	onlineFor    = 15 * time.Second
 	maxCatalog   = 8 << 20
 	maxEventBody = 4096
@@ -160,9 +161,13 @@ func Start(address string) (*Session, error) {
 		return nil, err
 	}
 	session.pairCode = session.trust.PIN
-	listener, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
+	// Prefer the same port so a remembered manual address works across sessions.
+	listener, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), wifiPort))
 	if err != nil {
-		return nil, err
+		listener, err = net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
+		if err != nil {
+			return nil, err
+		}
 	}
 	session.transport = "Wi-Fi"
 	session.address = listener.Addr().String()

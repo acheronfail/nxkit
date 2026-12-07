@@ -27,7 +27,9 @@ Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
   Press **A** in the companion to find NXKit over mDNS. Enter the four-digit
   code the first time you pair with a computer. The companion saves a separate
   credential on the SD card for future sessions. Press **X** to enter `hostname:port` or
-  `ip:port` manually.
+  `ip:port` manually. The companion pre-fills this field with the address from the
+  last successful Wi-Fi connection. If the desktop address changes, edit the
+  address or press **A** to discover it again.
 
 Use **Browse installed titles** to view content records. In **Install titles**,
 choose an NSP, NSZ, XCI, XCZ, or the first part of a split package, select a
