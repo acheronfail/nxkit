@@ -81,11 +81,12 @@ type fileToolPane struct {
 	onLayout     func()
 	onActivity   func()
 	showFeedback func()
+	activate     func()
 }
 
 func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{title: tool.title, description: tool.description}
-	var inputPath, outputPath string
+	var inputPath, outputPath, outputDirectory string
 	var inputName string
 
 	input := newPathLabel("")
@@ -145,11 +146,14 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 	options := container.NewVBox(widget.NewSeparator(), controls, originals)
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, reveal, clear)
 	dropHint := toolHeading("Drop a file here")
-	if tool.mergeFolder {
+	if tool.mergeFolder || tool.splitInput {
 		dropHint.SetText("Drop the first part or a folder containing 00")
+		if tool.splitInput {
+			dropHint.SetText("Drop an image, first part, or split folder")
+		}
 	}
 
-	var choose, chooseFolder, openSettings *widget.Button
+	var choose, chooseFolder, changeDestination, openSettings *widget.Button
 	var picker *fyne.Container
 	var body *fyne.Container
 	var formOrder, feedbackOrder []fyne.CanvasObject
@@ -211,6 +215,9 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 		if chooseFolder != nil {
 			setToolEnabled(chooseFolder, !running)
 		}
+		if changeDestination != nil {
+			setToolVisible(changeDestination, hasSelection && formEditable)
+		}
 		setToolEnabled(archive, formEditable)
 		setToolEnabled(keep, formEditable)
 		setToolEnabled(run, hasSelection && outputPath != "" && !missingKeys)
@@ -234,7 +241,7 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 	}
 
 	reset := func() {
-		inputPath, outputPath, inputName = "", "", ""
+		inputPath, outputPath, outputDirectory, inputName = "", "", "", ""
 		pane.job = nil
 		status.Hide()
 		setMessage("")
@@ -250,6 +257,9 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 			return
 		}
 		outputPath, _ = tool.outputPath(inputPath, archive.Checked)
+		if outputDirectory != "" {
+			outputPath = filepath.Join(outputDirectory, filepath.Base(outputPath))
+		}
 		showOutput()
 		status.Hide()
 		setMessage(toolOutputIssue(outputPath, archive.Checked))
@@ -261,7 +271,7 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 			pane.refresh()
 			return
 		}
-		valid, err := toolInputPath(selected, tool.mergeFolder)
+		valid, err := toolInputPath(selected, tool.mergeFolder || tool.splitInput)
 		if err == nil {
 			_, err = tool.outputPath(valid, false)
 		}
@@ -275,7 +285,7 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 		}
 		reset()
 		inputPath, inputName = valid, filepath.Base(selected)
-		if tool.mergeFolder && inputName == "00" && selected == valid {
+		if (tool.mergeFolder || tool.splitInput) && inputName == "00" && selected == valid {
 			inputName = "00 in " + filepath.Base(filepath.Dir(selected))
 		}
 		input.SetText(inputName)
@@ -284,11 +294,23 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 
 	choose = widget.NewButtonWithIcon(tool.chooseText, theme.FileIcon(), func() { deps.chooseFile(tool.chooseText, tool.filters, pick) })
 	picker = container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose)
-	if tool.mergeFolder {
+	if tool.mergeFolder || tool.splitInput {
 		chooseFolder = widget.NewButtonWithIcon("Choose folder…", theme.FolderOpenIcon(), func() {
 			deps.chooseFolder("Choose a folder containing 00", pick)
 		})
 		picker.Add(chooseFolder)
+	}
+	if tool.customDestination && deps.chooseFolder != nil {
+		changeDestination = widget.NewButton("Change output folder…", func() {
+			selected := inputPath
+			deps.chooseFolder("Choose an output folder", func(directory string) {
+				if directory != "" && inputPath == selected && !pane.job.running() && (pane.job == nil || pane.job.phase != toolComplete) {
+					outputDirectory = directory
+					updateOutput()
+				}
+			})
+		})
+		details.Add(changeDestination)
 	}
 	if tool.needsKeys && deps.openSettings != nil {
 		openSettings = widget.NewButton("Open Settings", deps.openSettings)
@@ -368,7 +390,7 @@ func newFileTool(tool fileTool, deps toolsTabDependencies) *fileToolPane {
 			go func() {
 				defer cancel()
 				var lastUpdate time.Time
-				result, err := tool.run(ctx, selectedInput, asArchive, inPlace, keyset, func(done, total int64) {
+				result, err := tool.run(ctx, selectedInput, expectedOutput, asArchive, inPlace, keyset, func(done, total int64) {
 					if done != 0 && done < total && time.Since(lastUpdate) < 80*time.Millisecond {
 						return
 					}

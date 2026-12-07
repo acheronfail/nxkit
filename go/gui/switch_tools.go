@@ -364,14 +364,22 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 	internal := newSwitchDestination("Internal storage", func() { selectTarget("nand") })
 
 	pick := func(input string) {
-		if !t.snapshot.Connected || t.snapshot.Job.Active() {
+		if t.snapshot.Job.Active() {
+			setFeedback("Wait for the current Switch job to finish before choosing a package.")
 			return
 		}
-		if t.snapshot.Device.Storage && t.session != nil {
+		if t.snapshot.Connected && t.snapshot.Device.Storage && t.session != nil {
 			if err := t.session.InspectPackage(input); err != nil {
 				setFeedback(err.Error())
 				return
 			}
+		} else {
+			pkg, err := switchlink.OpenPackage(input)
+			if err != nil {
+				setFeedback(err.Error())
+				return
+			}
+			pkg.Close()
 		}
 		path = input
 		selected.SetText(input)

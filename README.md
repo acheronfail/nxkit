@@ -7,7 +7,8 @@ An application intended to bring some commonly needed tools for Nintendo Switch 
 - 🚀️ creating custom launchers
 - 🔎️ exploring NAND dumps
 - 🔪️ splitting/merging NSPs
-- 🗜️ compressing/decompressing NSZs
+- 🗜️ compressing and decompressing NSP/NSZ and XCI/XCZ packages
+- Inspect, extract, and verify packages and split archives without connecting a Switch
 - Browse installed titles and stream-install packages over USB or Wi-Fi with the [NXKit companion](switch/README.md)
 
 Hopefully it's helpful to you!

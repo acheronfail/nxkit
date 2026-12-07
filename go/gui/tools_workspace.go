@@ -203,6 +203,7 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 		targets = append(targets, target)
 
 		pane.onActivity = updateActivity
+		pane.activate = func() { selectTool(i) }
 		pane.onLayout = func() {
 			if selected == i {
 				content.Refresh()

@@ -538,7 +538,7 @@ func (s *Session) servePackage(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveSelectedPackage(w http.ResponseWriter, r *http.Request, pkg *Package, etag string) {
-	if err := pkg.verify(); err != nil {
+	if err := pkg.CheckUnchanged(); err != nil {
 		http.Error(w, "File source changed or became unavailable", http.StatusPreconditionFailed)
 		return
 	}

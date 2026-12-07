@@ -1,0 +1,115 @@
+package gui
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+	"github.com/acheronfail/nxkit/lib/packagefile"
+	"github.com/acheronfail/nxkit/lib/pfs0"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPackageInspectorWorkflow(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	dir := t.TempDir()
+	path, saved := filepath.Join(dir, "demo.nsp"), filepath.Join(dir, "saved.txt")
+	_, err := pfs0.Build(path, []pfs0.BuildEntry{
+		{Name: "keep.txt", Data: []byte("export me")},
+		{Name: "other.dat", Data: []byte("another entry")},
+	})
+	require.NoError(t, err)
+
+	updates := make(chan func(), 4)
+	deps := inactiveToolsTabDependencies(t)
+	deps.updateUI = func(update func()) { updates <- update }
+	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(path) }
+	deps.saveFile = func(_ string, name string, _ []nativeFileFilter, chosen func(string)) {
+		require.Equal(t, "keep.txt", name)
+		chosen(saved)
+	}
+
+	tab := newToolsTab(deps)
+	defer tab.close()
+	content := tab.content
+	test.Tap(findVisibleButtonByText(t, content, "Inspect package"))
+	test.Tap(findVisibleButtonByText(t, content, "Choose a package…"))
+	applyUIUpdate(t, updates)
+	requireTabLabelContaining(t, content, "NSP")
+	requireTabLabel(t, content, "2 of 2 entries")
+	findTabEntry(t, content, "Search entries").SetText("KEEP")
+	requireTabLabel(t, content, "1 of 2 entries")
+	var list *widget.List
+	visitTabWidgets(content, func(object fyne.CanvasObject) {
+		if browser, ok := object.(*widget.List); ok {
+			list = browser
+		}
+	})
+	require.NotNil(t, list)
+	list.Select(0)
+	test.Tap(findVisibleButtonByText(t, content, "Save entry…"))
+	applyUIUpdate(t, updates)
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	require.Equal(t, "export me", string(data))
+
+	test.Tap(findVisibleButtonByText(t, content, "Verify content"))
+	applyUIUpdate(t, updates)
+	requireTabLabelContaining(t, content, "0 CNMT content hashes matched")
+	test.Tap(findVisibleButtonByText(t, content, "Compare with original…"))
+	applyUIUpdate(t, updates)
+	requireTabLabelContaining(t, content, "Whole-file SHA-256 matches demo.nsp")
+	test.Tap(findVisibleButtonByText(t, content, "Use in Install titles"))
+	requireTabLabel(t, content, "Connect a Switch to install titles.")
+	requireTabLabel(t, content, path)
+}
+
+func TestCartridgeToolCanSaveToAnotherFolder(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	dir, destination := t.TempDir(), t.TempDir()
+	file := filepath.Join(dir, "demo.xcz")
+	original := filepath.Join(dir, "demo.xci")
+	require.NoError(t, os.WriteFile(original, []byte("original"), 0600))
+	// Minimal XCZ with an empty secure HFS0 directory so the UI test can
+	// exercise the real conversion without depending on any console keys.
+	const root = 0xf000
+	image := make([]byte, root+88+16)
+	copy(image[0x100:], "HEAD")
+	binary.LittleEndian.PutUint64(image[0x130:], root)
+	copy(image[root:], "HFS0")
+	binary.LittleEndian.PutUint32(image[root+4:], 1)
+	binary.LittleEndian.PutUint32(image[root+8:], 8)
+	binary.LittleEndian.PutUint64(image[root+16+8:], 16)
+	copy(image[root+16+64:], "secure")
+	copy(image[root+88:], "HFS0")
+	require.NoError(t, os.WriteFile(file, image, 0600))
+
+	updates := make(chan func(), 8)
+	deps := inactiveToolsTabDependencies(t)
+	deps.updateUI = func(update func()) { updates <- update }
+	deps.chooseFile = func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(file) }
+	deps.chooseFolder = func(title string, chosen func(string)) {
+		require.Equal(t, "Choose an output folder", title)
+		chosen(destination)
+	}
+
+	pane := newCartridgeTool(deps, false)
+	test.Tap(findVisibleButtonByText(t, pane.region, "Choose XCZ…"))
+	requireTabLabelContaining(t, pane.region, "already exists")
+	test.Tap(findVisibleButtonByText(t, pane.region, "Change output folder…"))
+	test.Tap(findVisibleButtonByText(t, pane.region, "Decompress"))
+	for pane.job.running() {
+		applyUIUpdate(t, updates)
+	}
+	require.Equal(t, toolComplete, pane.job.phase)
+	result, err := packagefile.Open(filepath.Join(destination, "demo.xci"))
+	require.NoError(t, err)
+	result.Close()
+	raw, err := os.ReadFile(original)
+	require.NoError(t, err)
+	require.Equal(t, "original", string(raw))
+}

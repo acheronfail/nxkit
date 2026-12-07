@@ -168,7 +168,7 @@ type ncaFsHeader struct {
 
 func (fsHeader *ncaFsHeader) SectionCtr(mediaStartOffset uint32) [0x10]byte {
 	var ctr [0x10]byte
-	offset := uint64(mediaStartOffset*mediaSize) >> 4
+	offset := uint64(mediaStartOffset) * mediaSize >> 4
 	for i := range 8 {
 		ctr[i] = fsHeader.sectionCtr[0x8-i-1]
 		ctr[0x10-i-1] = byte(offset & 0xff)
@@ -358,6 +358,8 @@ func (r *CtrReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func (r *CtrReader) Size() int64 { return r.dataSize }
+
 func (r *CtrReader) ctrForOffset(offset int64) []byte {
 	ctr := bytes.Clone(r.ctr[:])
 	binary.BigEndian.PutUint64(ctr[8:], uint64(r.sectionOffset+offset)>>4)
@@ -365,6 +367,17 @@ func (r *CtrReader) ctrForOffset(offset int64) []byte {
 }
 
 func (r *CtrReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fmt.Errorf("negative NCA read offset")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off >= r.dataSize {
+		return 0, io.EOF
+	}
+	length := len(p)
+	p = p[:min(int64(length), r.dataSize-off)]
 	block, err := aes.NewCipher(r.key[:])
 	if err != nil {
 		return 0, err
@@ -379,16 +392,21 @@ func (r *CtrReader) ReadAt(p []byte, off int64) (int, error) {
 			S: cipher.NewCTR(block, r.ctrForOffset(alignedOffset)),
 			R: io.NewSectionReader(r.nca.reader, r.sectionOffset+off, r.dataSize),
 		}
-		return ctrReader.Read(p)
+		n, err := io.ReadFull(&ctrReader, p)
+		if err == nil && n < length {
+			err = io.EOF
+		}
+		return n, err
 	}
 
 	// if the read isn't aligned, then read the block that the offset is in...
 	var prefix [16]byte
 	prefixReader := cipher.StreamReader{
 		S: cipher.NewCTR(block, r.ctrForOffset(alignedOffset)),
-		R: io.NewSectionReader(r.nca.reader, r.sectionOffset+alignedOffset, 16),
+		R: io.NewSectionReader(r.nca.reader, r.sectionOffset+alignedOffset, min(16, r.dataSize-alignedOffset)),
 	}
-	if _, err := io.ReadFull(prefixReader, prefix[:]); err != nil {
+	prefixSize := min(int64(len(prefix)), r.dataSize-alignedOffset)
+	if _, err := io.ReadFull(prefixReader, prefix[:prefixSize]); err != nil {
 		return 0, err
 	}
 
@@ -400,7 +418,10 @@ func (r *CtrReader) ReadAt(p []byte, off int64) (int, error) {
 		S: cipher.NewCTR(block, r.ctrForOffset(alignedOffset+16)),
 		R: io.NewSectionReader(r.nca.reader, r.sectionOffset+alignedOffset+16, r.dataSize),
 	}
-	m, err := ctrReader.Read(p[n:])
+	m, err := io.ReadFull(&ctrReader, p[n:])
+	if err == nil && n+m < length {
+		err = io.EOF
+	}
 	return n + m, err
 }
 
@@ -418,6 +439,9 @@ func (s *NcaSection) Open() (NcaReader, error) {
 		dataSize = int64(lvl.hashDataSize)
 	default:
 		return nil, fmt.Errorf("currently unsupported fs type %s", s.sectionHeader.FsType())
+	}
+	if dataOffset < 0 || dataSize < 0 || dataOffset > s.size || dataSize > s.size-dataOffset {
+		return nil, fmt.Errorf("NCA filesystem extends beyond its section")
 	}
 
 	switch s.cryptType {
@@ -488,8 +512,8 @@ func (n *Nca) Sections() []NcaSection {
 		}
 
 		sectionHeader := n.header.fsHeaders[i]
-		start := section.MediaStartOffset * mediaSize
-		end := section.MediaEndOffset * mediaSize
+		start := int64(section.MediaStartOffset) * mediaSize
+		end := int64(section.MediaEndOffset) * mediaSize
 
 		var key []byte
 		if n.header.HasRightsId() {
@@ -506,8 +530,8 @@ func (n *Nca) Sections() []NcaSection {
 		}
 
 		sections = append(sections, NcaSection{
-			sectionOffset: int64(start),
-			size:          int64(end - start),
+			sectionOffset: start,
+			size:          end - start,
 			key:           key,
 			ctr:           sectionHeader.SectionCtr(section.MediaStartOffset),
 			sectionHeader: sectionHeader,
@@ -677,6 +701,9 @@ func NewNcaWithTitleKeys(reader NcaReader, keys keys.Keys, titleKeys map[[0x10]b
 	// decrypt header
 	var plain []byte
 	if encrypted {
+		if len(keys.HeaderKey) != 32 {
+			return nil, fmt.Errorf("NCA requires a valid header_key")
+		}
 		plain = make([]byte, len(data))
 		copy(plain, data)
 
@@ -710,7 +737,7 @@ func NewNcaWithTitleKeys(reader NcaReader, keys keys.Keys, titleKeys map[[0x10]b
 		// decrypt the `encryptedKeys` in the header
 		encryptedKeysBytes := make([]byte, 0x40)
 		copy(encryptedKeysBytes, plain[0x300:0x340])
-		key, err := keys.GetKeyAreaKey(int(header.cryptoType), int(header.keyAreaKeyIndex))
+		key, err := keys.GetKeyAreaKey(int(header.keyAreaKeyIndex), header.MasterKeyIndex())
 		if err != nil {
 			return nil, err
 		}

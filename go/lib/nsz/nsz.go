@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -202,29 +203,37 @@ func titleKeysFromPFS0(fs *pfs0.Pfs0Fs, keyset keys.Keys) (map[[0x10]byte][]byte
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
+		if err := LoadTitleKey(reader, keyset, titleKeys); err != nil {
+			return nil, fmt.Errorf("ticket %s: %w", entry.Name(), err)
 		}
-		rightsID, encryptedTitleKey, masterKeyIndex, err := parseTicket(data)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse ticket %s: %w", entry.Name(), err)
-		}
-		if isZero16(rightsID) || isZero(encryptedTitleKey) {
-			continue
-		}
-		if masterKeyIndex >= len(keyset.Titlekek) || len(keyset.Titlekek[masterKeyIndex]) != aes.BlockSize {
-			return nil, fmt.Errorf("missing titlekek_%02x required by ticket %s", masterKeyIndex, entry.Name())
-		}
-		block, err := aes.NewCipher(keyset.Titlekek[masterKeyIndex])
-		if err != nil {
-			return nil, err
-		}
-		titleKey := make([]byte, aes.BlockSize)
-		block.Decrypt(titleKey, encryptedTitleKey)
-		titleKeys[rightsID] = titleKey
 	}
 	return titleKeys, nil
+}
+
+// LoadTitleKey reads the fixed fields of a common ticket into titleKeys.
+func LoadTitleKey(reader io.Reader, keyset keys.Keys, titleKeys map[[16]byte][]byte) error {
+	data, err := io.ReadAll(io.LimitReader(reader, 0x400))
+	if err != nil {
+		return err
+	}
+	rightsID, encrypted, generation, err := parseTicket(data)
+	if err != nil {
+		return err
+	}
+	if isZero16(rightsID) || isZero(encrypted) {
+		return nil
+	}
+	if generation >= len(keyset.Titlekek) || len(keyset.Titlekek[generation]) != aes.BlockSize {
+		return fmt.Errorf("missing titlekek_%02x", generation)
+	}
+	block, err := aes.NewCipher(keyset.Titlekek[generation])
+	if err != nil {
+		return err
+	}
+	titleKey := make([]byte, aes.BlockSize)
+	block.Decrypt(titleKey, encrypted)
+	titleKeys[rightsID] = titleKey
+	return nil
 }
 
 func parseTicket(data []byte) ([0x10]byte, []byte, int, error) {
@@ -292,6 +301,8 @@ type nczSection struct {
 	compressedKey bool
 }
 
+var ErrUnsupportedNCA = errors.New("NCA cannot be compressed as NCZ")
+
 func CompressNCZWithProgressContext(ctx context.Context, src interface {
 	io.Reader
 	io.ReaderAt
@@ -303,8 +314,14 @@ func compressNCZWithProgressCounter(ctx context.Context, src interface {
 	io.Reader
 	io.ReaderAt
 }, srcSize int64, dst io.Writer, keyset keys.Keys, titleKeys map[[0x10]byte][]byte, progress *progressCounter) error {
+	return compressNCZ(ctx, src, srcSize, dst, keyset, titleKeys, progress, func(int64) (io.WriteCloser, error) {
+		return zstd.NewWriter(dst, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	})
+}
+
+func compressNCZ(ctx context.Context, src nca.NcaReader, srcSize int64, dst io.Writer, keyset keys.Keys, titleKeys map[[16]byte][]byte, progress *progressCounter, newEncoder func(int64) (io.WriteCloser, error)) error {
 	if srcSize < ncaHeaderSize {
-		return fmt.Errorf("NCA is too small: %d bytes", srcSize)
+		return fmt.Errorf("%w: archive is too small", ErrUnsupportedNCA)
 	}
 
 	archive, err := nca.NewNcaWithTitleKeys(src, keyset, titleKeys)
@@ -332,13 +349,13 @@ func compressNCZWithProgressCounter(ctx context.Context, src interface {
 				return fmt.Errorf("section at 0x%x has an invalid crypto key", info.offset)
 			}
 		default:
-			return fmt.Errorf("section at 0x%x uses unsupported crypto type %s", info.offset, info.cryptType)
+			return fmt.Errorf("%w: section at 0x%x uses %s", ErrUnsupportedNCA, info.offset, info.cryptType)
 		}
 		sections = append(sections, info)
 	}
 
 	if len(sections) == 0 {
-		return errors.New("NCA contains no compressible sections")
+		return fmt.Errorf("%w: archive contains no sections", ErrUnsupportedNCA)
 	}
 
 	slices.SortFunc(sections, func(a, b nczSection) int {
@@ -350,6 +367,13 @@ func compressNCZWithProgressCounter(ctx context.Context, src interface {
 		}
 		return 0
 	})
+	if err := validateSections(sections); err != nil {
+		return err
+	}
+	last := sections[len(sections)-1]
+	if last.offset+last.size != srcSize || srcSize <= ncaHeaderSize {
+		return fmt.Errorf("%w: archive size differs from section extent", ErrUnsupportedNCA)
+	}
 
 	header := make([]byte, ncaHeaderSize)
 	if _, err := src.ReadAt(header, 0); err != nil {
@@ -363,36 +387,45 @@ func compressNCZWithProgressCounter(ctx context.Context, src interface {
 		return err
 	}
 
-	encoder, err := zstd.NewWriter(dst, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	encoder, err := newEncoder(srcSize - ncaHeaderSize)
 	if err != nil {
 		return err
 	}
 
-	pos := int64(ncaHeaderSize)
-	for _, section := range sections {
+	defer func() {
+		if encoder != nil {
+			_ = encoder.Close()
+		}
+	}()
+	for _, section := range logicalSections(sections) {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if section.offset < pos {
-			return fmt.Errorf("NCA sections overlap around 0x%x", section.offset)
-		}
-		if section.offset > pos {
-			if _, err := copyRangeWithProgress(ctx, encoder, src, pos, section.offset-pos, nil, progress); err != nil {
-				return err
-			}
-			pos = section.offset
 		}
 		if _, err := copyRangeWithProgress(ctx, encoder, src, section.offset, section.size, &section, progress); err != nil {
 			return err
 		}
-		pos = section.offset + section.size
 	}
 
-	return encoder.Close()
+	err = encoder.Close()
+	encoder = nil
+	return err
 }
 
 func DecompressNCZWithProgressContext(ctx context.Context, src io.Reader, srcSize int64, dst io.Writer, progress ProgressFunc) error {
-	return decompressNCZWithProgressCounter(ctx, src, dst, newProgressCounter(srcSize, progress))
+	return decompressNCZWithProgressCounter(ctx, io.LimitReader(src, srcSize), dst, newProgressCounter(srcSize, progress))
+}
+
+// ExpandedNCZSize reads the section directory without decompressing the entry.
+func ExpandedNCZSize(src io.ReaderAt, size int64) (int64, error) {
+	if size < ncaHeaderSize {
+		return 0, io.ErrUnexpectedEOF
+	}
+	sections, err := readSectionHeader(io.NewSectionReader(src, ncaHeaderSize, size-ncaHeaderSize))
+	if err != nil {
+		return 0, err
+	}
+	last := sections[len(sections)-1]
+	return last.offset + last.size, nil
 }
 
 func decompressNCZWithProgressCounter(ctx context.Context, src io.Reader, dst io.Writer, progress *progressCounter) error {
@@ -410,10 +443,6 @@ func decompressNCZWithProgressCounter(ctx context.Context, src io.Reader, dst io
 	if err != nil {
 		return err
 	}
-	if len(sections) == 0 {
-		return errors.New("NCZ contains no sections")
-	}
-
 	peek := make([]byte, len(nczBlockMagic))
 	if _, err := io.ReadFull(reader, peek); err != nil {
 		return err
@@ -482,6 +511,9 @@ func readSectionHeader(src io.Reader) ([]nczSection, error) {
 				return nil, err
 			}
 		}
+		if offset > math.MaxInt64 || size > math.MaxInt64 || cryptType > 255 {
+			return nil, errors.New("invalid NCZ section fields")
+		}
 		section := nczSection{
 			offset:    int64(offset),
 			size:      int64(size),
@@ -506,7 +538,29 @@ func readSectionHeader(src io.Reader) ([]nczSection, error) {
 		}
 		return 0
 	})
-	return sections, nil
+	return sections, validateSections(sections)
+}
+
+func validateSections(sections []nczSection) error {
+	if len(sections) == 0 {
+		return errors.New("NCZ contains no sections")
+	}
+	end := int64(0)
+	for _, section := range sections {
+		if section.offset < end || section.size <= 0 || section.size > math.MaxInt64-section.offset {
+			return errors.New("invalid or overlapping NCZ sections")
+		}
+		switch section.cryptType {
+		case nca.CryptNone, nca.CryptCtr, nca.CryptBktr:
+		default:
+			return fmt.Errorf("unsupported NCZ section crypto type %d", section.cryptType)
+		}
+		end = section.offset + section.size
+	}
+	if end <= ncaHeaderSize {
+		return errors.New("NCZ contains no data after its header")
+	}
+	return nil
 }
 
 func decompressSolidNCZ(ctx context.Context, compressed io.Reader, dst io.Writer, sections []nczSection) error {
@@ -525,6 +579,17 @@ func decompressSolidNCZ(ctx context.Context, compressed io.Reader, dst io.Writer
 			return err
 		}
 	}
+	return expectNCZEnd(decoder)
+}
+
+func expectNCZEnd(reader io.Reader) error {
+	var extra [1]byte
+	if _, err := io.ReadFull(reader, extra[:]); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("NCZ stream exceeds declared sections")
+	}
 	return nil
 }
 
@@ -538,72 +603,68 @@ type blockHeader struct {
 }
 
 func decompressBlockNCZ(ctx context.Context, src io.Reader, dst io.Writer, sections []nczSection) error {
-	block, err := readBlockHeader(src)
+	sections = logicalSections(sections)
+	last := sections[len(sections)-1]
+	expandedSize := uint64(last.offset + last.size - ncaHeaderSize)
+	block, err := readBlockHeader(src, expandedSize)
 	if err != nil {
 		return err
 	}
-	if block.blockSizeExponent < 14 || block.blockSizeExponent > 32 {
-		return fmt.Errorf("invalid NCZ block size exponent: %d", block.blockSizeExponent)
-	}
 	blockSize := int64(1) << block.blockSizeExponent
-	if block.version != 2 {
-		return fmt.Errorf("unsupported NCZ block version: %d", block.version)
-	}
-
-	decoder, err := zstd.NewReader(nil)
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return err
 	}
 	defer decoder.Close()
 
-	sections = logicalSections(sections)
-	sectionIndex := 0
-	pos := sections[0].offset
+	buffer := make([]byte, 1<<20)
+	sectionIndex, pos := 0, int64(ncaHeaderSize)
 	for i, compressedSize := range block.compressedBlockSize {
-		if err := ctx.Err(); err != nil {
-			return err
+		remaining := min(blockSize, int64(expandedSize)-int64(i)*blockSize)
+		if compressedSize == 0 || int64(compressedSize) > remaining {
+			return fmt.Errorf("invalid size for NCZ block %d", i)
 		}
-		data := make([]byte, compressedSize)
-		if _, err := io.ReadFull(src, data); err != nil {
-			return err
-		}
-		decompressedBlockSize := blockSize
-		if i == len(block.compressedBlockSize)-1 && block.decompressedSize%uint64(blockSize) != 0 {
-			decompressedBlockSize = int64(block.decompressedSize % uint64(blockSize))
-		}
-		if int64(compressedSize) < decompressedBlockSize {
-			data, err = decoder.DecodeAll(data, nil)
-			if err != nil {
+		stored := &io.LimitedReader{R: src, N: int64(compressedSize)}
+		var data io.Reader = stored
+		compressed := int64(compressedSize) < remaining
+		if compressed {
+			if err := decoder.Reset(stored); err != nil {
 				return err
 			}
+			data = decoder
 		}
-		if int64(len(data)) != decompressedBlockSize {
-			return fmt.Errorf("NCZ block %d decompressed to %d bytes, expected %d", i, len(data), decompressedBlockSize)
-		}
-
-		remaining := data
-		for len(remaining) > 0 {
-			if sectionIndex >= len(sections) {
-				return errors.New("NCZ block data exceeds declared sections")
+		for remaining > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			section := sections[sectionIndex]
-			if pos >= section.offset+section.size {
-				sectionIndex++
-				continue
+			sectionEnd := section.offset + section.size
+			count := min(remaining, sectionEnd-pos, int64(len(buffer)))
+			if _, err := io.ReadFull(data, buffer[:count]); err != nil {
+				return fmt.Errorf("NCZ block %d: %w", i, err)
 			}
-			partSize := min(int64(len(remaining)), section.offset+section.size-pos)
-			part := remaining[:partSize]
-			if err := writeDecodedPart(dst, part, section, pos); err != nil {
+			if err := writeDecodedPart(dst, buffer[:count], section, pos); err != nil {
 				return err
 			}
-			remaining = remaining[partSize:]
-			pos += partSize
+			pos += count
+			remaining -= count
+			if pos == sectionEnd {
+				sectionIndex++
+			}
+		}
+		if compressed {
+			if err := expectNCZEnd(decoder); err != nil {
+				return fmt.Errorf("NCZ block %d: %w", i, err)
+			}
+		}
+		if stored.N != 0 {
+			return fmt.Errorf("NCZ block %d ended before its stored size", i)
 		}
 	}
-	return nil
+	return expectNCZEnd(src)
 }
 
-func readBlockHeader(src io.Reader) (blockHeader, error) {
+func readBlockHeader(src io.Reader, expandedSize uint64) (blockHeader, error) {
 	var fixed [16]byte
 	if _, err := io.ReadFull(src, fixed[:]); err != nil {
 		return blockHeader{}, err
@@ -614,6 +675,13 @@ func readBlockHeader(src io.Reader) (blockHeader, error) {
 		blockSizeExponent: fixed[3],
 		numberOfBlocks:    binary.LittleEndian.Uint32(fixed[4:8]),
 		decompressedSize:  binary.LittleEndian.Uint64(fixed[8:16]),
+	}
+	if block.version != 2 || block.blockType > 1 || block.blockSizeExponent < 14 || block.blockSizeExponent > 32 {
+		return blockHeader{}, errors.New("unsupported NCZ block format")
+	}
+	size := uint64(1) << block.blockSizeExponent
+	if block.decompressedSize != expandedSize || uint64(block.numberOfBlocks) != (expandedSize+size-1)/size {
+		return blockHeader{}, errors.New("NCZ block directory does not match the declared sections")
 	}
 	if block.numberOfBlocks > 1<<24 {
 		return blockHeader{}, fmt.Errorf("unreasonable NCZ block count: %d", block.numberOfBlocks)
@@ -629,14 +697,20 @@ func readBlockHeader(src io.Reader) (blockHeader, error) {
 
 func logicalSections(sections []nczSection) []nczSection {
 	out := make([]nczSection, 0, len(sections)+1)
-	if sections[0].offset > ncaHeaderSize {
-		out = append(out, nczSection{
-			offset:    ncaHeaderSize,
-			size:      sections[0].offset - ncaHeaderSize,
-			cryptType: nca.CryptNone,
-		})
+	end := int64(ncaHeaderSize)
+	for _, section := range sections {
+		next := section.offset + section.size
+		if next <= end {
+			continue
+		}
+		if section.offset > end {
+			out = append(out, nczSection{offset: end, size: section.offset - end, cryptType: nca.CryptNone})
+		}
+		section.offset = max(end, section.offset)
+		section.size = next - section.offset
+		out = append(out, section)
+		end = next
 	}
-	out = append(out, sections...)
 	return out
 }
 

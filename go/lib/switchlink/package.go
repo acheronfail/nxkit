@@ -121,14 +121,15 @@ func (p *Package) Close() {
 	}
 }
 
-func (p *Package) verify() error {
+// CheckUnchanged detects size or modification-time changes while the package is open.
+func (p *Package) CheckUnchanged() error {
 	for _, part := range p.parts {
 		info, err := part.file.Stat()
 		if err != nil {
 			return err
 		}
 		if info.Size() != part.size || !info.ModTime().Equal(part.mod) {
-			return errors.New("the selected file changed during transfer")
+			return errors.New("the selected package changed while it was open")
 		}
 	}
 	return nil
