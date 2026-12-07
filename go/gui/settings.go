@@ -93,8 +93,6 @@ func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) f
 		reloadKeys.Disable()
 	}
 
-	advanced := widget.NewCheck("Show advanced settings", state.SetShowAdvanced)
-	advanced.SetChecked(state.ShowAdvanced)
 	versionLabelStyle := widget.RichTextStyle{
 		ColorName: theme.ColorNamePrimary,
 		SizeName:  theme.SizeNameCaptionText,
@@ -116,9 +114,7 @@ func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) f
 		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), chooseKeys, reloadKeys, clearKeys),
 		feedback, locations,
 	))
-	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
-		keysPanel, newSectionPanel(advanced),
-	)
+	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), keysPanel)
 	footer := container.NewHBox(layout.NewSpacer(), version)
 
 	return container.NewBorder(nil, footer, nil, nil, content)

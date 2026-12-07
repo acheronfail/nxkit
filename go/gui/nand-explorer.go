@@ -343,7 +343,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			})
 		})
 		repair := widget.NewButton("Repair partition table…", func() {
-			dialog.ShowConfirm(
+			confirm := dialog.NewConfirm(
 				"Repair partition table",
 				"This rewrites the primary and backup partition tables. Continue only if you have a NAND backup.",
 				func(ok bool) {
@@ -364,16 +364,21 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 					})
 				}, mainWindow,
 			)
+			confirm.SetDismissText("Cancel")
+			confirm.SetConfirmText("Repair")
+			confirm.SetConfirmImportance(widget.DangerImportance)
+			confirm.Show()
 		})
 		repair.Importance = widget.DangerImportance
-		repair.Hide()
+		if model.readOnly {
+			repair.Hide()
+		}
 		refreshPageControls = func() {
 			for _, button := range partitionButtons {
 				setToolEnabled(button, !operationRunning)
 			}
 			setToolEnabled(closeButton, !operationRunning)
 			setToolEnabled(verify, !operationRunning)
-			setToolVisible(repair, state.ShowAdvanced && !model.readOnly)
 			setToolEnabled(repair, !operationRunning)
 		}
 		setPage(container.NewBorder(
@@ -831,10 +836,6 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		}
 	}
 
-	state.OnAdvancedSettingsChanged(func(bool) {
-		updateControls()
-		content.Refresh()
-	})
 	showStart()
 	return content
 }

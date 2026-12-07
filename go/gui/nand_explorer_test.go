@@ -68,6 +68,7 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	requireTabLabel(t, tab, "Read-only")
 	requireTabLabel(t, tab, filepath.Base(dumpPath))
 	require.Equal(t, 1, visibleButtonCountByText(tab, "Browse"))
+	require.Zero(t, visibleButtonCountByText(tab, "Repair partition table…"))
 
 	test.Tap(findVisibleButtonByText(t, tab, "Verify partition table"))
 	applyUIUpdate(t, updates)
@@ -158,6 +159,15 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	test.Tap(findVisibleButtonByText(t, popup.Content, "Open for editing"))
 	applyUIUpdate(t, updates)
 	requireTabLabel(t, tab, "Editing enabled")
+	repair := findVisibleButtonByText(t, tab, "Repair partition table…")
+	require.False(t, repair.Disabled())
+	test.Tap(repair)
+	popup, ok = window.Canvas().Overlays().Top().(*widget.PopUp)
+	require.True(t, ok, "repair should ask for confirmation")
+	require.Equal(t, widget.DangerImportance, findVisibleButtonByText(t, popup.Content, "Repair").Importance)
+	test.Tap(findVisibleButtonByText(t, popup.Content, "Cancel"))
+	require.Empty(t, updates, "canceling should leave the dump unrepaired")
+
 	test.Tap(findVisibleButtonByText(t, tab, "Browse"))
 	applyUIUpdate(t, updates)
 	require.False(t, findVisibleButtonByText(t, tab, "New folder…").Disabled())
@@ -175,6 +185,7 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	test.Tap(open)
 	applyUIUpdate(t, updates)
 	requireTabLabel(t, tab, "Read-only")
+	require.Zero(t, visibleButtonCountByText(tab, "Repair partition table…"))
 	test.Tap(findVisibleButtonByText(t, tab, "Close dump"))
 }
 

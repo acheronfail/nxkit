@@ -30,8 +30,6 @@ type appState struct {
 	Keys                *keys.Keys
 	keysDetected        bool
 	preferences         fyne.Preferences
-	ShowAdvanced        bool
-	advancedListeners   []func(bool)
 }
 
 var (
@@ -152,20 +150,6 @@ func (s *appState) forgetKeysPath() {
 	if s.preferences != nil {
 		s.preferences.RemoveValue(prodKeysPathPreference)
 	}
-}
-
-func (s *appState) SetShowAdvanced(show bool) {
-	if s.ShowAdvanced == show {
-		return
-	}
-	s.ShowAdvanced = show
-	for _, listener := range s.advancedListeners {
-		listener(show)
-	}
-}
-
-func (s *appState) OnAdvancedSettingsChanged(listener func(bool)) {
-	s.advancedListeners = append(s.advancedListeners, listener)
 }
 
 func showError(err error) {
