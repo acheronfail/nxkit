@@ -14,6 +14,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -401,6 +402,26 @@ void drawJob(const char* heading, const Status& event, std::string_view message,
     consoleUpdate(nullptr);
 }
 
+class AutoSleepGuard {
+public:
+    AutoSleepGuard() {
+        bool disabled = false;
+        if (R_SUCCEEDED(appletIsAutoSleepDisabled(&disabled)) && !disabled) {
+            restore_ = R_SUCCEEDED(appletSetAutoSleepDisabled(true));
+        }
+    }
+
+    ~AutoSleepGuard() {
+        if (restore_) appletSetAutoSleepDisabled(false);
+    }
+
+    AutoSleepGuard(const AutoSleepGuard&) = delete;
+    AutoSleepGuard& operator=(const AutoSleepGuard&) = delete;
+
+private:
+    bool restore_ = false;
+};
+
 class InstallObserver : public dbi::install::InstallObserver {
 public:
     InstallObserver(SessionClient& http, HttpFileSource& source, const std::string& url, PadState& pad,
@@ -650,6 +671,7 @@ Status deleteTitle(uint64_t titleId) {
 
 void runSession(SessionClient& http, const std::string& base, PadState& pad, const std::string& nroPath,
                 std::string lastMessage = "Use Browse installed titles or Install titles on the computer.") {
+    std::optional<AutoSleepGuard> transferSleepGuard;
     std::string pendingResultUrl;
     Status pendingResult;
     Catalog catalog;
@@ -689,6 +711,8 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
             std::string response;
             if (sendStatus(http, pendingResultUrl, pendingResult, response))
                 pendingResultUrl.clear();
+            // A failed status report can be retried while the session is idle.
+            transferSleepGuard.reset();
         }
         if (pendingResultUrl.empty()) {
             if (Clock::now() >= nextStorage) {
@@ -753,6 +777,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                         showResult();
                     }
                 } else if (action.substr(0, 8) == "inspect " && idNumber(action.substr(8), id)) {
+                    AutoSleepGuard sleepGuard;
                     const auto url = base + "/inspect/" + std::to_string(id);
                     HttpFileSource package(http, url + "/package");
                     const auto info = package.probe() ? nxkit::inspectPackage(package) : "error=Could+not+read+the+package";
@@ -783,6 +808,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                         const auto target = action.substr(space + 1, newline - space - 1);
                         if (target == "sd" || target == "nand") {
                             const auto job = base + "/jobs/" + std::to_string(id);
+                            transferSleepGuard.emplace();
                             pendingResult = install(http, job,
                                 target == "sd" ? StorageId::SdCard : StorageId::NandUser, action.substr(newline + 1), pad);
                             pendingResultUrl = job + "/status";
@@ -805,6 +831,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                             pendingResult.state = "failed";
                             pendingResult.message = "Invalid companion update information";
                         } else {
+                            transferSleepGuard.emplace();
                             pendingResult = copyFile(http, job, size, update ? nroPath : std::string(detail),
                                                      update ? detail : std::string_view{}, pad);
                         }

@@ -74,6 +74,10 @@ the desktop, which can differ from processed content bytes for compressed packag
 and reinstalls. The desktop disables cancellation when the companion reaches
 ticket import or commit.
 
+On Switch system version 5.0.0 and later, the companion pauses Auto-Sleep while
+checking packages, installing titles, receiving files, and updating itself.
+Normal Auto-Sleep behavior resumes when the operation ends.
+
 ## Device diagnostics
 
 **Copy diagnostics** under **Tools → Connected Switch** copies the session timeline and
