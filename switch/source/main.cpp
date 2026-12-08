@@ -165,10 +165,60 @@ std::string consoleText(std::string_view value) {
     return safe;
 }
 
+PrintConsole* appConsole = nullptr;
+bool batteryServiceReady = false;
+Clock::time_point nextBatteryRead = Clock::time_point::min();
+std::string batteryText = "Battery --%?";
+
+bool sampleBattery() {
+    const auto now = Clock::now();
+    if (!batteryServiceReady || now < nextBatteryRead) return false;
+    nextBatteryRead = now + std::chrono::seconds(1);
+
+    std::string label = "Battery ";
+    u32 percentage = 0;
+    if (R_SUCCEEDED(psmGetBatteryChargePercentage(&percentage))) {
+        label += std::to_string(std::min(percentage, 100u)) + "%";
+    } else {
+        label += "--%";
+    }
+
+    PsmChargerType charger{};
+    if (R_FAILED(psmGetChargerType(&charger))) {
+        label += '?';
+    } else if (charger == PsmChargerType_EnoughPower || charger == PsmChargerType_LowPower) {
+        bool chargingEnabled = false;
+        if (R_FAILED(psmIsBatteryChargingEnabled(&chargingEnabled))) label += '?';
+        else if (chargingEnabled) label += '+';
+    }
+
+    if (label == batteryText) return false;
+    batteryText = std::move(label);
+    return true;
+}
+
+void printBatteryStatus() {
+    constexpr int fieldWidth = sizeof("Battery 100%+") - 1;
+    const int column = appConsole->windowWidth - fieldWidth + 1;
+    printf("\x1b[1;%dH%s%*s%s", column, logColor, fieldWidth, batteryText.c_str(), reset);
+}
+
+void refreshBattery() {
+    if (!sampleBattery()) return;
+    // Preserve the cursor while repainting the battery field.
+    printf("\x1b[s");
+    printBatteryStatus();
+    printf("\x1b[u");
+    consoleUpdate(nullptr);
+}
+
 void screenHeader(const char* title, const char* controls) {
+    sampleBattery();
     consoleClear();
+    printf("%sNXKit Companion%s %s%s", titleColor, logColor, companionVersion, reset);
+    printBatteryStatus();
+    printf("\n\n");
     if (*controls) printf("%s %s %s\n\n", controlColor, controls, reset);
-    printf("%sNXKit Companion%s %s%s\n\n", titleColor, logColor, companionVersion, reset);
     printf("%s%s%s\n", titleColor, title, reset);
 }
 
@@ -197,6 +247,8 @@ bool chooseComputer(const std::vector<nxkit::Computer>& computers, PadState& pad
             }
             consoleUpdate(nullptr);
             redraw = false;
+        } else {
+            refreshBattery();
         }
         svcSleepThread(16000000);
         padUpdate(&pad);
@@ -617,6 +669,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
     };
     showConnected();
     while (appletMainLoop() && http.available()) {
+        refreshBattery();
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & HidNpadButton_B) {
             if (!pendingResultUrl.empty()) {
@@ -788,6 +841,7 @@ bool pairAndRun(SessionClient& client, const std::string& url, const std::string
 
 bool usbCanceled(void* context) {
     if (!appletMainLoop()) return true;
+    refreshBattery();
     auto& pad = *static_cast<PadState*>(context);
     padUpdate(&pad);
     return (padGetButtonsDown(&pad) & HidNpadButton_B) != 0;
@@ -1060,7 +1114,8 @@ void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const s
 
 int main(int argc, char** argv) {
     const auto nroPath = nxkit::companionPath(argc > 0 ? argv[0] : nullptr);
-    consoleInit(nullptr);
+    appConsole = consoleInit(nullptr);
+    batteryServiceReady = R_SUCCEEDED(psmInitialize());
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
@@ -1074,6 +1129,8 @@ int main(int argc, char** argv) {
             draw("Connect to NXKit", notice, "Y  USB     A  Find on Wi-Fi     X  Enter address     +  Exit",
                  notice == startNotice ? Tone::Normal : Tone::Warning);
             redraw = false;
+        } else {
+            refreshBattery();
         }
         svcSleepThread(16000000);
         padUpdate(&pad);
@@ -1088,6 +1145,7 @@ int main(int argc, char** argv) {
         }
         redraw = true;
     }
+    if (batteryServiceReady) psmExit();
     consoleExit(nullptr);
     return 0;
 }
