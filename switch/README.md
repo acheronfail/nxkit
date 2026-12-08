@@ -81,7 +81,25 @@ Normal Auto-Sleep behavior resumes when the operation ends.
 ## Device diagnostics
 
 **Copy diagnostics** under **Tools → Connected Switch** copies the session timeline and
-Horizon service result codes. For a read-only terminal session, run
+Horizon service result codes. Companion 1.10 reports install totals in seconds for
+package fetches, Zstd decompression, AES-CTR re-encryption, content writes, and
+SHA-256 updates on newly written content. Other time includes metadata and commit,
+verification of reused content, and progress updates.
+Companion 1.11 also reports the number of package range requests and content
+writes. Its NCZ decoder writes up to 1 MiB at a time, and Wi-Fi installs can fetch
+up to 4 MiB of sequential NCZ data per request.
+Companion 1.12 fetches one range ahead during Wi-Fi installs, including
+uncompressed packages. **Fetch** measures time spent making requests, including
+time overlapped with other work. **Fetch wait** measures the time the installer
+waits for data and is the value counted in the wall-clock total. Diagnostics
+also report bytes received and written so runs can be compared on the same work.
+
+Companion 1.13 updates the console and desktop progress about twice per second.
+On Wi-Fi, a separate worker draws the console and sends progress on its own
+connection. USB reports between transfers on the shared cable. Speed and free
+space still use one-second samples.
+
+For a read-only terminal session, run
 `cd go && go run ./cmd/switchprobe -listen <desktop-ip>` and pair as usual.
 For USB, run `cd go && go run ./cmd/switchprobe -usb` and press **Y** in the
 companion.

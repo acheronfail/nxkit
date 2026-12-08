@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <curl/curl.h>
 
 namespace dbi::http {
@@ -72,14 +73,33 @@ size_t collectBody(char* data, size_t itemSize, size_t count, void* opaque) {
 
 } // namespace
 
-CurlHttpClient::CurlHttpClient(long timeoutSeconds) : timeout_(std::clamp(timeoutSeconds, 1L, 60L)) {
-    initialized_ = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-    if (initialized_) easy_ = curl_easy_init();
+CurlHttpClient::CurlHttpClient(long timeoutSeconds) : CurlHttpClient(timeoutSeconds, true) {}
+
+CurlHttpClient::CurlHttpClient(long timeoutSeconds, bool initializeGlobal)
+    : timeout_(std::clamp(timeoutSeconds, 1L, 60L)) {
+    if (initializeGlobal) {
+        initialized_ = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+        if (!initialized_) return;
+    }
+    easy_ = curl_easy_init();
 }
 
 CurlHttpClient::~CurlHttpClient() {
     if (easy_) curl_easy_cleanup(easy_);
     if (initialized_) curl_global_cleanup();
+}
+
+std::unique_ptr<nxkit::SessionClient> CurlHttpClient::backgroundClient(std::atomic<bool>& stop) {
+    if (!available()) return {};
+    // The session owns curl_global_init; the worker owns a separate easy handle.
+    std::unique_ptr<CurlHttpClient> client(new (std::nothrow) CurlHttpClient(timeout_, false));
+    if (!client || !client->available()) return {};
+    client->stop_ = &stop;
+    return client;
+}
+
+std::unique_ptr<HttpClient> CurlHttpClient::prefetchClient(std::atomic<bool>& stop) {
+    return backgroundClient(stop);
 }
 
 bool CurlHttpClient::get(const std::string& url, const RequestRange* range, void* data,
@@ -101,7 +121,7 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
                              const char* contentType, const char* customHeader, void* data,
                              size_t capacity, HttpResponse& response) {
     response = {};
-    if (!easy_ || (!data && capacity)) return false;
+    if (!easy_ || (!data && capacity) || (stop_ && stop_->load(std::memory_order_relaxed))) return false;
     CURL* easy = easy_;
     curl_easy_reset(easy);
 
@@ -125,6 +145,17 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
         curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity") ||
         curl_easy_setopt(easy, CURLOPT_USERAGENT, "NXKit Companion"))
         return false;
+    if (range || stop_) {
+        const auto check = +[](void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+            auto& client = *static_cast<CurlHttpClient*>(self);
+            const bool stopped = client.stop_ && client.stop_->load(std::memory_order_relaxed);
+            return (stopped || client.rangeCanceled()) ? 1 : 0;
+        };
+        if (curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L) ||
+            curl_easy_setopt(easy, CURLOPT_XFERINFODATA, this) ||
+            curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, check))
+            return false;
+    }
     std::string rangeValue, ifMatch;
     curl_slist* headers = nullptr;
     if (contentType) {
@@ -144,16 +175,6 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
         }
     }
     if (range) {
-        const auto check = +[](void* self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-            auto& client = *static_cast<CurlHttpClient*>(self);
-            return client.rangeCanceled() ? 1 : 0;
-        };
-        if (curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L) ||
-            curl_easy_setopt(easy, CURLOPT_XFERINFODATA, this) ||
-            curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, check))
-            return false;
-    }
-    if (range) {
         if (range->last < range->first) return false;
         rangeValue = std::to_string(range->first) + '-' + std::to_string(range->last);
         if (curl_easy_setopt(easy, CURLOPT_RANGE, rangeValue.c_str()) != CURLE_OK) return false;
@@ -166,12 +187,14 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
     }
 
     Transfer transfer{static_cast<uint8_t*>(data), capacity, response};
-    const bool ok = curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) == CURLE_OK &&
+    const bool configured = curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) == CURLE_OK &&
         curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, collectHeader) == CURLE_OK &&
         curl_easy_setopt(easy, CURLOPT_HEADERDATA, &transfer) == CURLE_OK &&
         curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, collectBody) == CURLE_OK &&
-        curl_easy_setopt(easy, CURLOPT_WRITEDATA, &transfer) == CURLE_OK &&
-        curl_easy_perform(easy) == CURLE_OK &&
+        curl_easy_setopt(easy, CURLOPT_WRITEDATA, &transfer) == CURLE_OK;
+    const auto transferResult = configured ? curl_easy_perform(easy) : CURLE_FAILED_INIT;
+    response.timedOut = transferResult == CURLE_OPERATION_TIMEDOUT;
+    const bool ok = transferResult == CURLE_OK &&
         curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response.status) == CURLE_OK;
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, static_cast<curl_slist*>(nullptr));
     curl_slist_free_all(headers);

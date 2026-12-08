@@ -9,6 +9,7 @@ public:
     virtual bool post(const std::string& path, std::string_view body, const char* contentType,
                       const char* customHeader, std::string& reply, long& status) = 0;
     virtual bool available() const = 0;
+    virtual std::unique_ptr<SessionClient> backgroundClient(std::atomic<bool>&) { return {}; }
 
     void cancelRangesWhen(bool (*check)(void*), void* context) {
         cancel_ = check;

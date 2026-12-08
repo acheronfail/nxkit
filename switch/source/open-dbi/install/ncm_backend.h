@@ -33,6 +33,10 @@ public:
     bool applicationRecordPublished() const override { return recordPublished_; }
     bool rollback() override;
     void closeStorage() override;
+    size_t writeCount() const { return writeCount_; }
+    uint64_t bytesWritten() const { return bytesWritten_; }
+    std::chrono::steady_clock::duration writeTime() const { return writeTime_; }
+    std::chrono::steady_clock::duration hashTime() const { return hashTime_; }
 
 private:
     bool pushApplicationRecords();   // ns: make all affected titles visible to the home menu
@@ -50,6 +54,10 @@ private:
     };
     std::vector<PendingContent> pending_;
     Sha256Context writeHash_{};
+    size_t writeCount_ = 0;
+    uint64_t bytesWritten_ = 0;
+    std::chrono::steady_clock::duration writeTime_{};
+    std::chrono::steady_clock::duration hashTime_{};
 };
 
 } // namespace dbi::install

@@ -1,14 +1,19 @@
 // NCZ (solid and NCZBLOCK) layout: https://github.com/nicoboss/nsz/blob/master/docs/formats.md#ncz
 #include "ncz.h"
-#include "aes.h"
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
 #include <zstd.h>
 
+extern "C" {
+#include <switch/crypto/aes_ctr.h>
+}
+
 namespace dbi::crypto {
 namespace {
+
+using Clock = std::chrono::steady_clock;
 
 constexpr size_t NcaHeaderSize = 0x4000;
 constexpr size_t SectionRecordSize = 0x40;
@@ -31,11 +36,12 @@ struct Entry {
         return start <= available && size <= available - start;
     }
 
-    bool read(uint64_t offset, void* dst, size_t len) const {
+    bool read(uint64_t offset, void* dst, size_t len, bool payload = false) const {
         if (offset > size || len > size - offset) return false;
         auto* p = static_cast<uint8_t*>(dst);
         while (len) {
-            size_t got = src.read(p, start + offset, len);
+            const size_t got = payload ? src.readSequential(p, start + offset, len, start + size)
+                                       : src.read(p, start + offset, len);
             if (!got || got > len) return false;
             offset += got;
             p += got;
@@ -118,29 +124,25 @@ bool readLayout(const Entry& entry, Layout& layout) {
 
 void applyCtr(const Section& section, uint64_t off, uint8_t* bytes, size_t size) {
     uint8_t counter[16];
-    auto loadCounter = [&](uint64_t block) {
-        std::memcpy(counter, section.counter, 8);
-        for (size_t i = 0; i < 8; ++i) counter[15 - i] = (uint8_t)(block >> (8 * i));
-    };
-    loadCounter(off >> 4);
+    std::memcpy(counter, section.counter, 8);
+    const uint64_t block = off >> 4;
+    for (size_t i = 0; i < 8; ++i) counter[15 - i] = static_cast<uint8_t>(block >> (8 * i));
+    Aes128CtrContext ctr;
+    aes128CtrContextCreate(&ctr, section.key, counter);
 
-    // Streaming output and section boundaries needn't align with CTR blocks.
+    // libnx retains the unused keystream from a partial block in the context.
     const size_t skip = off & 15;
     if (skip) {
-        uint8_t mask[16]{};
-        aesCtr(section.key, counter, mask, mask, sizeof mask);
-        const size_t run = std::min(size, 16 - skip);
-        for (size_t i = 0; i < run; ++i) bytes[i] ^= mask[skip + i];
-        bytes += run;
-        size -= run;
-        loadCounter((off >> 4) + 1);
+        uint8_t discard[16]{};
+        aes128CtrCrypt(&ctr, discard, discard, skip);
     }
-    if (size) aesCtr(section.key, counter, bytes, bytes, size);
+    aes128CtrCrypt(&ctr, bytes, bytes, size);
 }
 
 class BodyWriter {
 public:
-    BodyWriter(const Layout& layout, NcaWriteSink& sink) : layout_(layout), sink_(sink) {}
+    BodyWriter(const Layout& layout, NcaWriteSink& sink, NczTimings& timings)
+        : layout_(layout), sink_(sink), timings_(timings) {}
 
     bool write(uint8_t* bytes, size_t size) {
         if (size > remaining()) return false;
@@ -153,7 +155,11 @@ public:
             const bool inSection = out_ >= s.start;
             const auto end = inSection ? s.end : s.start;
             const size_t run = std::min<uint64_t>(size, end - out_);
-            if (inSection && s.ctr) applyCtr(s, out_, bytes, run);
+            if (inSection && s.ctr) {
+                const auto started = Clock::now();
+                applyCtr(s, out_, bytes, run);
+                timings_.reencrypt += Clock::now() - started;
+            }
             if (!sink_.write(out_, bytes, run)) return false;
             out_ += run;
             bytes += run;
@@ -167,13 +173,16 @@ public:
 private:
     const Layout& layout_;
     NcaWriteSink& sink_;
+    NczTimings& timings_;
     uint64_t out_ = NcaHeaderSize;
     size_t current_ = 0;
 };
 
 class Decompressor {
 public:
-    Decompressor() : z_(ZSTD_createDStream(), ZSTD_freeDStream), input_(IoChunk), output_(ZSTD_DStreamOutSize()) {}
+    explicit Decompressor(NczTimings& timings)
+        : z_(ZSTD_createDStream(), ZSTD_freeDStream), input_(IoChunk), output_(IoChunk),
+          timings_(timings) {}
 
     bool valid() const {
         // Cap decoder-side allocations independently of an untrusted frame.
@@ -183,7 +192,7 @@ public:
     bool copy(const Entry& entry, uint64_t offset, uint64_t size, BodyWriter& writer) {
         while (size) {
             const size_t n = std::min<uint64_t>(input_.size(), size);
-            if (!entry.read(offset, input_.data(), n) || !writer.write(input_.data(), n)) return false;
+            if (!entry.read(offset, input_.data(), n, true) || !writer.write(input_.data(), n)) return false;
             offset += n;
             size -= n;
         }
@@ -192,19 +201,24 @@ public:
 
     bool expand(const Entry& entry, uint64_t offset, uint64_t compressed, uint64_t expected, bool singleFrame,
                 BodyWriter& writer) {
-        if (ZSTD_isError(ZSTD_initDStream(z_.get()))) return false;
+        auto started = Clock::now();
+        const size_t initStatus = ZSTD_initDStream(z_.get());
+        timings_.decompress += Clock::now() - started;
+        if (ZSTD_isError(initStatus)) return false;
         ZSTD_inBuffer in{input_.data(), 0, 0};
         for (;;) {
             if (in.pos == in.size && compressed) {
                 const size_t n = std::min<uint64_t>(input_.size(), compressed);
-                if (!entry.read(offset, input_.data(), n)) return false;
+                if (!entry.read(offset, input_.data(), n, true)) return false;
                 in = {input_.data(), n, 0};
                 offset += n;
                 compressed -= n;
             }
             ZSTD_outBuffer out{output_.data(), output_.size(), 0};
             const size_t consumedBefore = in.pos;
+            started = Clock::now();
             const size_t status = ZSTD_decompressStream(z_.get(), &out, &in);
+            timings_.decompress += Clock::now() - started;
             if (ZSTD_isError(status) || out.pos > expected || !writer.write(output_.data(), out.pos)) return false;
             expected -= out.pos;
             if (!status) {
@@ -218,6 +232,7 @@ public:
 private:
     std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)> z_;
     std::vector<uint8_t> input_, output_;
+    NczTimings& timings_;
 };
 
 bool expandBlocks(const Entry& entry, const Layout& layout, Decompressor& z, BodyWriter& writer) {
@@ -247,14 +262,15 @@ uint64_t nczReconstructedSize(io::ContentSource& src, uint64_t nczStart, uint64_
     return readLayout({src, nczStart, nczLen}, layout) ? layout.ncaSize : 0;
 }
 
-bool nczReconstruct(io::ContentSource& src, uint64_t nczStart, uint64_t nczLen, NcaWriteSink& sink) {
+bool nczReconstruct(io::ContentSource& src, uint64_t nczStart, uint64_t nczLen, NcaWriteSink& sink,
+                    NczTimings& timings) {
     const Entry entry{src, nczStart, nczLen};
     Layout layout;
     if (!readLayout(entry, layout)) return false;
     std::vector<uint8_t> header(NcaHeaderSize);
     if (!entry.read(0, header.data(), header.size()) || !sink.write(0, header.data(), header.size())) return false;
-    BodyWriter writer(layout, sink);
-    Decompressor z;
+    BodyWriter writer(layout, sink, timings);
+    Decompressor z(timings);
     if (!z.valid()) return false;
     if (layout.blockSize) return expandBlocks(entry, layout, z, writer);
     return z.expand(entry, layout.dataOffset, nczLen - layout.dataOffset, writer.remaining(), false, writer) &&

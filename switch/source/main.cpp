@@ -10,10 +10,12 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,7 +35,8 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.9";
+constexpr const char* companionVersion = "1.14";
+constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
 constexpr char lastAddressBackup[] = "sdmc:/switch/nxkit/last-address.txt.bak";
@@ -164,6 +167,34 @@ std::string consoleText(std::string_view value) {
         if (static_cast<unsigned char>(c) < ' ' || c == 0x7f) c = ' ';
     }
     return safe;
+}
+
+std::string consoleFilename(std::string_view name, size_t width) {
+    if (name.size() <= width) return consoleText(name);
+    constexpr std::string_view ellipsis = "...";
+    if (width <= ellipsis.size()) return std::string(ellipsis.substr(0, width));
+
+    const auto available = width - ellipsis.size();
+    auto suffixLength = available / 2;
+    const auto separator = name.find_last_of("/\\");
+    const auto base = separator == std::string_view::npos ? 0 : separator + 1;
+    const auto extension = name.find_last_of('.');
+    if (extension != std::string_view::npos && extension > base && extension + 1 < name.size()) {
+        const auto extensionLength = name.size() - extension;
+        if (extensionLength <= available) suffixLength = std::max(suffixLength, extensionLength);
+    }
+
+    // Keep partial UTF-8 characters out of both cuts.
+    auto prefixEnd = available - suffixLength;
+    auto suffixStart = name.size() - suffixLength;
+    auto continuation = [&](size_t offset) { return (static_cast<unsigned char>(name[offset]) & 0xc0) == 0x80; };
+    while (prefixEnd && continuation(prefixEnd)) --prefixEnd;
+    while (suffixStart < name.size() && continuation(suffixStart)) ++suffixStart;
+
+    std::string shortened(name.substr(0, prefixEnd));
+    shortened.append(ellipsis);
+    shortened.append(name.substr(suffixStart));
+    return consoleText(shortened);
 }
 
 PrintConsole* appConsole = nullptr;
@@ -304,7 +335,7 @@ bool sendStatus(SessionClient& http, const std::string& url, const Status& event
     auto body = std::string("state=") + event.state + "&phase=" + event.phase +
         "&written=" + std::to_string(event.written) + "&total=" + std::to_string(event.total) +
         "&message=" + encode(std::string_view(event.message).substr(0, 352)) +
-        "&diagnostic=" + encode(std::string_view(event.diagnostic).substr(0, 720));
+        "&diagnostic=" + encode(std::string_view(event.diagnostic).substr(0, diagnosticLimit));
     if (*event.destination) {
         body += "&item=" + encode(std::string_view(event.item).substr(0, 80)) +
             "&elapsed=" + std::to_string(event.elapsed) + "&rate=" + std::to_string(event.rate) +
@@ -357,47 +388,71 @@ std::string timeSpan(uint64_t seconds) {
 void drawProgressBar(const char* label, uint64_t done, uint64_t total) {
     const double fraction = std::min(1.0, double(done) / total);
     constexpr int width = 26;
+    constexpr char fill[] = "==========================";
+    constexpr char track[] = "--------------------------";
     const int filled = int(fraction * width);
-    printf("\n%s  %s[%s%s]%s  %.0f%%\n", label, selectionColor, std::string(filled, '=').c_str(),
-           std::string(width - filled, '-').c_str(), reset, fraction * 100);
+    printf("%-8s  %s[%.*s%.*s]%s  %3.0f%%  %10s / %10s\n",
+           label, selectionColor, filled, fill, width - filled, track, reset, fraction * 100,
+           byteSize(done).c_str(), byteSize(total).c_str());
+}
+
+void drawJobRow(const char* leftLabel, const std::string& leftValue,
+                const char* rightLabel, const std::string& rightValue) {
+    printf("%-12s %17.17s  %s|%s  %-12s %17.17s\n",
+           leftLabel, leftValue.c_str(), logColor, reset, rightLabel, rightValue.c_str());
+}
+
+std::string displayRate(uint64_t bytesPerSecond) {
+    return bytesPerSecond ? byteSize(bytesPerSecond) + "/s" : "-";
 }
 
 void drawJob(const char* heading, const Status& event, std::string_view message,
              const char* controls, Tone tone = Tone::Normal) {
     screenHeader(heading, controls);
+    const auto width = static_cast<size_t>(appConsole->windowWidth);
     if (!event.name.empty()) {
-        printf("%s%s%s\n", selectionColor, consoleText(std::string_view(event.name).substr(0, 66)).c_str(), reset);
+        printf("%s%s%s\n", selectionColor, consoleFilename(event.name, width).c_str(), reset);
     }
     printf("\n%s%s%s\n", statusColor(tone), consoleText(message).c_str(), reset);
     const bool running = std::string_view(event.state) == "running";
     if (running && !event.item.empty()) {
-        printf("%s%s%s\n", logColor, consoleText(std::string_view(event.item).substr(0, 66)).c_str(), reset);
+        printf("%s%s%s\n", logColor, consoleFilename(event.item, width).c_str(), reset);
     }
-    if (running && event.total > 0) {
-        drawProgressBar("File", event.written, event.total);
-        printf("%s / %s", byteSize(event.written).c_str(), byteSize(event.total).c_str());
-        if (event.rate && event.written < event.total) {
-            const auto remaining = event.total - event.written;
-            printf("  |  %s/s  |  %s left", byteSize(event.rate).c_str(),
-                timeSpan(1 + (remaining - 1) / event.rate).c_str());
-        }
+    const bool showFile = running && event.total > 0;
+    if (showFile || event.contentTotal) {
         printf("\n");
+        if (showFile) drawProgressBar("File", event.written, event.total);
+        if (event.contentTotal) drawProgressBar("Content", event.contentDone, event.contentTotal);
     }
-    if (event.contentTotal > 0) {
-        drawProgressBar("Content", event.contentDone, event.contentTotal);
-        printf("%s / %s  |  %zu / %zu files\n", byteSize(event.contentDone).c_str(),
-               byteSize(event.contentTotal).c_str(), event.filesDone, event.filesTotal);
-    }
-    printf("\nElapsed  %s", timeSpan(event.elapsed).c_str());
-    if (event.sourceSize > 0) printf("  |  Source file  %s", byteSize(event.sourceSize).c_str());
-    printf("\nReceived  %s", byteSize(event.received).c_str());
-    if (running && event.receiveRate) printf("  |  %s/s", byteSize(event.receiveRate).c_str());
-    printf("\n%s", event.destination);
-    if (event.capacity) printf("  |  %s free of %s", byteSize(event.freeSpace).c_str(), byteSize(event.capacity).c_str());
-    else printf("  |  Free space unavailable");
     printf("\n");
+    if (running) {
+        const auto eta = event.rate && event.written < event.total
+            ? timeSpan(1 + (event.total - event.written - 1) / event.rate) : "-";
+        drawJobRow("Processing", displayRate(event.rate), "File ETA", eta);
+        drawJobRow("Transfer", displayRate(event.receiveRate), "Elapsed", timeSpan(event.elapsed));
+    } else {
+        drawJobRow("Elapsed", timeSpan(event.elapsed), "Destination", event.destination);
+    }
+    const auto sourceSize = event.sourceSize ? byteSize(event.sourceSize) : "-";
+    drawJobRow("Received", byteSize(event.received), "Source size", sourceSize);
+    const auto freeSpace = event.capacity ? byteSize(event.freeSpace) : "-";
+    const auto capacity = event.capacity ? byteSize(event.capacity) : "-";
+    drawJobRow("Free space", freeSpace, "Capacity", capacity);
+    if (running) {
+        if (event.filesTotal) {
+            const auto fileCount = std::to_string(event.filesDone) + " / " + std::to_string(event.filesTotal);
+            drawJobRow("Destination", event.destination, "Files", fileCount);
+        } else {
+            printf("%-12s %17s\n", "Destination", event.destination);
+        }
+    } else if (event.filesTotal) {
+        printf("%-12s %14zu / %zu\n", "Files", event.filesDone, event.filesTotal);
+    }
     if (!event.diagnostic.empty()) {
-        printf("\n%s%s%s\n", logColor, consoleText(std::string_view(event.diagnostic).substr(0, 520)).c_str(), reset);
+        auto log = consoleText(std::string_view(event.diagnostic).substr(0, 520));
+        for (auto separator = log.find(" | "); separator != std::string::npos; separator = log.find(" | ", separator + 1))
+            log.replace(separator, 3, "\n");
+        printf("\n%s%s%s\n", logColor, log.c_str(), reset);
     }
     consoleUpdate(nullptr);
 }
@@ -427,6 +482,8 @@ public:
     InstallObserver(SessionClient& http, HttpFileSource& source, const std::string& url, PadState& pad,
                     StorageId target, std::string_view name, const char* heading, bool copying = false)
         : http_(http), source_(source), url_(url), pad_(pad), heading_(heading) {
+        mutexInit(&progressMutex_);
+        condvarInit(&progressChanged_);
         event_.name = name;
         const bool sd = target == StorageId::SdCard;
         event_.destination = sd ? "SD card" : "Internal storage";
@@ -437,14 +494,31 @@ public:
     }
 
     ~InstallObserver() override {
+        stopReporting();
         if (storageOpen_) fsFsClose(&storage_);
+    }
+
+    void startReporting() {
+        if (canceled() || connectionLost()) return;
+        reporterClient_ = http_.backgroundClient(stop_);
+        if (!reporterClient_) return;
+        // The reporter owns console rendering until result() joins it.
+        const auto entry = +[](void* state) { static_cast<InstallObserver*>(state)->report(); };
+        if (R_SUCCEEDED(threadCreate(&reporter_, entry, this, nullptr, 0x20000, 0x2d, -2))) {
+            if (R_SUCCEEDED(threadStart(&reporter_))) {
+                reporting_ = true;
+                return;
+            }
+            threadClose(&reporter_);
+        }
+        reporterClient_.reset();
     }
 
     bool physicalCancel() {
         if (finishing_) return false;
         padUpdate(&pad_);
-        canceled_ |= (padGetButtonsDown(&pad_) & HidNpadButton_B) != 0;
-        return canceled_;
+        if (padGetButtonsDown(&pad_) & HidNpadButton_B) canceled_ = true;
+        return canceled();
     }
 
     void onPhase(Phase phase, const char* detail) override {
@@ -453,88 +527,151 @@ public:
     }
 
     void setPhase(const char* phase, bool finishing = false, uint64_t total = 0, const char* detail = "") {
+        mutexLock(&progressMutex_);
         event_.phase = phase;
         event_.item = detail;
         event_.written = 0;
         event_.total = total;
-        event_.rate = 0;
-        processedSample_ = 0;
-        processedAt_ = Clock::now();
-        finishing_ |= finishing;
-        update();
+        phaseStarted_ = Clock::now();
+        ++phaseRevision_;
+        if (finishing) {
+            finishing_ = true;
+            urgent_ = true;
+            condvarWakeOne(&progressChanged_);
+        }
+        mutexUnlock(&progressMutex_);
+        if (!reporting_) update();
     }
 
     void onBytesProcessed(uint64_t done, uint64_t total) override {
+        mutexLock(&progressMutex_);
         event_.written = done;
         event_.total = total;
+        mutexUnlock(&progressMutex_);
     }
 
     void onContentPlan(uint64_t bytes, size_t files) override {
+        mutexLock(&progressMutex_);
         event_.contentTotal = bytes;
         event_.filesTotal = files;
+        mutexUnlock(&progressMutex_);
     }
 
     void onContentComplete(uint64_t bytes) override {
+        mutexLock(&progressMutex_);
         completedBytes_ += std::min(bytes, event_.contentTotal - completedBytes_);
         ++event_.filesDone;
         event_.written = 0;
         event_.total = 0;
+        mutexUnlock(&progressMutex_);
     }
 
     bool shouldCancel() override {
         physicalCancel();
-        if (!canceled_ && !connectionLost_ && Clock::now() - lastUpdate_ >= std::chrono::seconds(1))
+        if (!reporting_ && !canceled() && !connectionLost() && Clock::now() - lastUpdate_ >= refreshInterval)
             update();
-        return canceled_ || connectionLost_;
+        return canceled() || connectionLost();
     }
 
-    bool update() {
-        sample(false);
-        lastUpdate_ = Clock::now();
-        drawJob(heading_, event_, phaseLabel(event_.phase), finishing_ ? "" : "B  Cancel");
-        std::string response;
-        if (!sendStatus(http_, url_, event_, response)) connectionLost_ = true;
-        else if (!finishing_) canceled_ |= response == "cancel";
-        return !connectionLost_ && !canceled_;
-    }
+    bool update() { return publish(http_); }
 
     bool connectionLost() const { return connectionLost_; }
     bool canceled() const { return canceled_; }
     Status result() {
-        sample(true);
-        return event_;
+        stopReporting();
+        return sample(true);
     }
 
 private:
-    void sample(bool forceSpace) {
+    static constexpr auto refreshInterval = std::chrono::milliseconds(500);
+
+    void report() {
+        auto next = lastUpdate_ + refreshInterval;
+        mutexLock(&progressMutex_);
+        while (!stop_.load(std::memory_order_relaxed)) {
+            const auto now = Clock::now();
+            if (!urgent_ && now < next) {
+                const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(next - now);
+                condvarWaitTimeout(&progressChanged_, &progressMutex_, wait.count());
+                continue;
+            }
+            urgent_ = false;
+            mutexUnlock(&progressMutex_);
+            if (!publish(*reporterClient_)) return;
+            next = lastUpdate_ + refreshInterval;
+            mutexLock(&progressMutex_);
+        }
+        mutexUnlock(&progressMutex_);
+    }
+
+    void stopReporting() {
+        if (!reporting_) return;
+        mutexLock(&progressMutex_);
+        stop_.store(true, std::memory_order_relaxed);
+        condvarWakeOne(&progressChanged_);
+        mutexUnlock(&progressMutex_);
+        threadWaitForExit(&reporter_);
+        threadClose(&reporter_);
+        reporting_ = false;
+        reporterClient_.reset();
+    }
+
+    bool publish(SessionClient& client) {
+        auto event = sample(false);
+        lastUpdate_ = Clock::now();
+        if (stop_.load(std::memory_order_relaxed)) return false;
+        drawJob(heading_, event, phaseLabel(event.phase), finishing_ ? "" : "B  Cancel");
+        std::string response;
+        const bool ok = sendStatus(client, url_, event, response);
+        if (stop_.load(std::memory_order_relaxed)) return false;
+        if (!ok) connectionLost_ = true;
+        else if (!finishing_ && response == "cancel") canceled_ = true;
+        return !connectionLost() && !canceled();
+    }
+
+    Status sample(bool forceSpace) {
+        mutexLock(&progressMutex_);
+        auto event = event_;
+        event.contentDone = completedBytes_ + std::min(event.written, event.contentTotal - completedBytes_);
+        if (sampledPhase_ != phaseRevision_) {
+            sampledPhase_ = phaseRevision_;
+            processedSample_ = 0;
+            processedRate_ = 0;
+            processedAt_ = phaseStarted_;
+        }
+        mutexUnlock(&progressMutex_);
         const auto now = Clock::now();
-        event_.elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - started_).count();
-        event_.received = source_.bytesReceived();
-        if (source_.size()) event_.sourceSize = source_.size();
-        event_.contentDone = completedBytes_ + std::min(event_.written, event_.contentTotal - completedBytes_);
+        event.elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - started_).count();
+        event.received = source_.bytesReceived();
+        event.sourceSize = source_.size();
         if (now - processedAt_ >= std::chrono::seconds(1)) {
-            event_.rate = event_.written >= processedSample_ ?
-                (event_.written - processedSample_) / std::chrono::duration<double>(now - processedAt_).count() : 0;
+            processedRate_ = event.written >= processedSample_ ?
+                (event.written - processedSample_) / std::chrono::duration<double>(now - processedAt_).count() : 0;
             processedAt_ = now;
-            processedSample_ = event_.written;
+            processedSample_ = event.written;
         }
         if (now - receivedAt_ >= std::chrono::seconds(1)) {
-            event_.receiveRate = (event_.received - receivedSample_) /
+            receivedRate_ = (event.received - receivedSample_) /
                 std::chrono::duration<double>(now - receivedAt_).count();
             receivedAt_ = now;
-            receivedSample_ = event_.received;
+            receivedSample_ = event.received;
         }
         if (storageOpen_ && (forceSpace || now - spaceAt_ >= std::chrono::seconds(1))) {
             s64 available = 0, capacity = 0;
-            event_.freeSpace = 0;
-            event_.capacity = 0;
+            freeSpace_ = 0;
+            capacity_ = 0;
             if (R_SUCCEEDED(fsFsGetFreeSpace(&storage_, "/", &available)) && available >= 0 &&
                 R_SUCCEEDED(fsFsGetTotalSpace(&storage_, "/", &capacity)) && capacity > 0) {
-                event_.freeSpace = available;
-                event_.capacity = capacity;
+                freeSpace_ = available;
+                capacity_ = capacity;
             }
             spaceAt_ = now;
         }
+        event.rate = processedRate_;
+        event.receiveRate = receivedRate_;
+        event.freeSpace = freeSpace_;
+        event.capacity = capacity_;
+        return event;
     }
 
     SessionClient& http_;
@@ -543,6 +680,13 @@ private:
     PadState& pad_;
     const char* heading_;
     Status event_;
+    Mutex progressMutex_{};
+    CondVar progressChanged_{};
+    Thread reporter_{};
+    std::unique_ptr<SessionClient> reporterClient_;
+    std::atomic<bool> stop_{false};
+    bool reporting_ = false;
+    bool urgent_ = false;
     FsFileSystem storage_{};
     bool storageOpen_ = false;
     const Clock::time_point started_ = Clock::now();
@@ -550,44 +694,89 @@ private:
     Clock::time_point spaceAt_{};
     Clock::time_point receivedAt_ = started_;
     Clock::time_point processedAt_ = started_;
+    Clock::time_point phaseStarted_ = started_;
+    uint64_t phaseRevision_ = 0;
+    uint64_t sampledPhase_ = 0;
     uint64_t receivedSample_ = 0;
     uint64_t processedSample_ = 0;
+    uint64_t receivedRate_ = 0;
+    uint64_t processedRate_ = 0;
+    uint64_t freeSpace_ = 0;
+    uint64_t capacity_ = 0;
     uint64_t completedBytes_ = 0;
-    bool canceled_ = false;
-    bool connectionLost_ = false;
-    bool finishing_ = false;
+    std::atomic<bool> canceled_{false};
+    std::atomic<bool> connectionLost_{false};
+    std::atomic<bool> finishing_{false};
 };
 
 Status install(SessionClient& http, const std::string& job, StorageId target, std::string_view name, PadState& pad) {
+    const auto started = Clock::now();
     dbi::log::reset();
     auto statusUrl = job + "/status";
     HttpFileSource package(http, job + "/package");
     InstallObserver observer(http, package, statusUrl, pad, target, name, "Installing package");
-    if (!observer.update()) {
+    dbi::install::NcmBackend backend;
+    auto resultWithDiagnostics = [&](const dbi::install::InstallResult& outcome) {
         auto result = observer.result();
+        const auto total = Clock::now() - started;
+        const auto fetch = package.fetchTime();
+        const auto fetchWait = package.fetchWaitTime();
+        const auto decompress = outcome.nczTimings.decompress;
+        const auto reencrypt = outcome.nczTimings.reencrypt;
+        const auto write = backend.writeTime();
+        const auto hash = backend.hashTime();
+        const auto other = total - fetchWait - decompress - reencrypt - write - hash;
+        auto seconds = [](Clock::duration duration) { return std::chrono::duration<double>(duration).count(); };
+
+        char timings[384];
+        std::snprintf(timings, sizeof timings,
+                      "Install timings (%s): total %.3fs, fetch %.3fs, fetch wait %.3fs, Zstd %.3fs, AES-CTR %.3fs, "
+                      "write %.3fs, SHA-256 %.3fs, other %.3fs, %zu range requests, %zu content writes, "
+                      "%llu bytes received, %llu bytes written",
+                      result.destination, seconds(total), seconds(fetch), seconds(fetchWait), seconds(decompress),
+                      seconds(reencrypt), seconds(write), seconds(hash), seconds(other),
+                      package.fetchCount(), backend.writeCount(),
+                      static_cast<unsigned long long>(package.bytesReceived()),
+                      static_cast<unsigned long long>(backend.bytesWritten()));
+        result.diagnostic = "NCAs written " + std::to_string(outcome.ncasWritten) +
+            ", reused " + std::to_string(outcome.ncasReused) + ", metadata " + std::to_string(outcome.metasStaged) +
+            " | " + timings;
+        const auto failures = dbi::log::diagnostics();
+        if (!failures.empty()) {
+            const auto keep = std::min(failures.size(), diagnosticLimit - result.diagnostic.size() - 3);
+            result.diagnostic += " | " + failures.substr(failures.size() - keep);
+        }
+        return result;
+    };
+    if (!observer.update()) {
+        auto result = resultWithDiagnostics({});
         result.state = observer.canceled() ? "canceled" : "failed";
         result.message = observer.canceled() ? "Install canceled" : "Lost the connection to NXKit";
         return result;
     }
+    observer.startReporting();
 
     http.cancelRangesWhen(+[](void* state) {
         return static_cast<InstallObserver*>(state)->physicalCancel();
     }, &observer);
+    package.cancelWaitWhen(+[](void* state) {
+        return static_cast<InstallObserver*>(state)->shouldCancel();
+    }, &observer);
     if (!package.probe()) {
         http.cancelRangesWhen(nullptr, nullptr);
-        auto result = observer.result();
+        auto result = resultWithDiagnostics({});
         result.state = observer.canceled() ? "canceled" : "failed";
         result.message = observer.canceled() ? "Install canceled" : "Could not read package from NXKit";
         return result;
     }
     const auto exitLock = appletLockExit();
-    dbi::install::NcmBackend backend;
     dbi::install::Installer installer(backend);
     installer.setObserver(&observer);
     const auto outcome = installer.installPackage(package, target);
+    package.close();
     if (R_SUCCEEDED(exitLock)) appletUnlockExit();
     http.cancelRangesWhen(nullptr, nullptr);
-    auto result = observer.result();
+    auto result = resultWithDiagnostics(outcome);
     if (outcome.ok) {
         result.state = outcome.recordPublished ? "complete" : "partial";
         result.phase = "commit";
@@ -601,10 +790,6 @@ Status install(SessionClient& http, const std::string& job, StorageId target, st
         if (!outcome.storageRestored) result.message += ". Storage cleanup was incomplete.";
         if (outcome.ticketsImported) result.message += ". Imported tickets may remain.";
     }
-    result.diagnostic = "NCAs written " + std::to_string(outcome.ncasWritten) +
-        ", reused " + std::to_string(outcome.ncasReused) + ", metadata " + std::to_string(outcome.metasStaged);
-    auto failures = dbi::log::diagnostics();
-    if (!failures.empty()) result.diagnostic += " | " + failures;
     return result;
 }
 
@@ -618,6 +803,7 @@ Status copyFile(SessionClient& client, const std::string& job, uint64_t size, co
     InstallObserver observer(client, file, url, pad, StorageId::SdCard, name,
                              update ? "Updating companion" : "Receiving file", true);
     observer.setPhase("copy-file", false, size);
+    observer.startReporting();
     std::string error = "Could not read file from NXKit";
     if (!observer.shouldCancel() && (size == 0 || file.probe())) {
         error = nxkit::receiveFile(file, size, destination, digest,

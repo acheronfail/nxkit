@@ -23,6 +23,12 @@ public:
     // Returns the number of bytes actually read (0 on EOF/short source).
     virtual size_t read(void* dst, uint64_t offset, size_t len) = 0;
 
+    // Read consecutive payload bytes. Remote sources may batch reads up to the
+    // exclusive end of the payload. The caller keeps offset + len within end.
+    virtual size_t readSequential(void* dst, uint64_t offset, size_t len, uint64_t) {
+        return read(dst, offset, len);
+    }
+
     // Release any underlying resources (the "close"/commit slot).
     virtual void close() {}
 };

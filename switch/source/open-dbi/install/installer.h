@@ -9,6 +9,7 @@
 #include <string>
 #include <array>
 #include <vector>
+#include "../crypto/ncz.h"
 #include "../io/content_source.h"
 
 namespace dbi::install {
@@ -86,6 +87,7 @@ struct InstallResult {
     int metasStaged = 0;
     Phase failedPhase = Phase::Parse;   // meaningful only when ok == false
     std::string error;
+    crypto::NczTimings nczTimings;
 };
 
 class Installer {

@@ -127,12 +127,15 @@ InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storag
         } sink(backend_, ph, ncaSize, obs_, r.cancelled);
         if (obs_) obs_->onBytesProcessed(0, ncaSize);
         if (isNcz) {
-            if (!crypto::nczReconstruct(nsp, e.offset, e.size, sink)) { r.error = "ncz reconstruct: " + e.name; return false; }
+            if (!crypto::nczReconstruct(nsp, e.offset, e.size, sink, r.nczTimings)) {
+                r.error = "ncz reconstruct: " + e.name;
+                return false;
+            }
         } else {
             std::vector<uint8_t> buf(0x100000);
             while (sink.written < e.size) {
                 const size_t want = (size_t)std::min<uint64_t>(buf.size(), e.size - sink.written);
-                const size_t got = nsp.read(buf.data(), e.offset + sink.written, want);
+                const size_t got = nsp.readSequential(buf.data(), e.offset + sink.written, want, e.offset + e.size);
                 if (!got || got > want || !sink.write(sink.written, buf.data(), got)) {
                     r.error = "writePlaceHolder: " + e.name;
                     return false;

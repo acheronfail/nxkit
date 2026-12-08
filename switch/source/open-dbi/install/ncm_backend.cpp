@@ -10,6 +10,8 @@
 
 namespace dbi::install {
 
+using Clock = std::chrono::steady_clock;
+
 static_assert(static_cast<int>(StorageId::NandUser) == NcmStorageId_BuiltInUser);
 static_assert(static_cast<int>(StorageId::SdCard) == NcmStorageId_SdCard);
 
@@ -67,6 +69,9 @@ bool NcmBackend::open(StorageId storage) {
     pending_.clear();
     metas_.clear();
     recordPublished_ = false;
+    writeCount_ = 0;
+    bytesWritten_ = 0;
+    writeTime_ = hashTime_ = {};
     Result rc = ncmInitialize();
     dbi::log::result("ncm", "ncmInitialize", rc);
     if (R_FAILED(rc)) return false;
@@ -122,10 +127,18 @@ bool NcmBackend::createPlaceHolder(const ContentId& cid, const ContentId& ph, ui
 
 bool NcmBackend::writePlaceHolder(const ContentId& ph, uint64_t offset, const void* data, size_t len) {
     NcmPlaceHolderId p = toPlaceHolderId(ph);
-    // Called once per 1 MiB chunk - log failures only so the log isn't flooded.
+    // This runs for every content chunk, so log failures only.
+    ++writeCount_;
+    auto started = Clock::now();
     Result rc = ncmContentStorageWritePlaceHolder((NcmContentStorage*)cs_, &p, offset, data, len);
+    writeTime_ += Clock::now() - started;
     if (R_FAILED(rc)) dbi::log::result("ncm", "writePlaceHolder", rc);
-    else sha256ContextUpdate(&writeHash_, data, len);
+    else {
+        bytesWritten_ += len;
+        started = Clock::now();
+        sha256ContextUpdate(&writeHash_, data, len);
+        hashTime_ += Clock::now() - started;
+    }
     return R_SUCCEEDED(rc);
 }
 

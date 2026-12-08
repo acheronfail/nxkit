@@ -6,6 +6,7 @@
 // The section table supplies the CTR parameters to reconstruct the original
 // encrypted bytes. This is not content authentication.
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include "../io/content_source.h"
@@ -21,9 +22,15 @@ struct NcaWriteSink {
 // Reconstructed size from the NCZ headers in this entry. 0 on malformed headers.
 uint64_t nczReconstructedSize(io::ContentSource& src, uint64_t nczStart, uint64_t nczLen);
 
+struct NczTimings {
+    std::chrono::steady_clock::duration decompress{};
+    std::chrono::steady_clock::duration reencrypt{};
+};
+
 // Reconstruct the NCA from the .ncz at [nczStart, nczStart+nczLen) into `sink`.
 // True means the entire entry was consumed and all NCA bytes were written in
 // order, without gaps. On error the sink might have received a prefix.
-bool nczReconstruct(io::ContentSource& src, uint64_t nczStart, uint64_t nczLen, NcaWriteSink& sink);
+bool nczReconstruct(io::ContentSource& src, uint64_t nczStart, uint64_t nczLen, NcaWriteSink& sink,
+                    NczTimings& timings);
 
 } // namespace dbi::crypto

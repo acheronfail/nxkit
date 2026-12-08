@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,9 +104,12 @@ func TestCompanionCatalogAndInstallSession(t *testing.T) {
 	require.Equal(t, 200, post(job+"/status", "state=canceled").Code, "result replay after the next install")
 	require.Equal(t, "install 2 nand\ntest.nsz", get(base+"/poll", nil).Body.String())
 	require.False(t, session.Snapshot().Job.Progress.Reported, "new installs start with an empty progress report")
-	require.Equal(t, 200, post(base+"/jobs/2/status", "state=complete&phase=commit").Code)
+	timings := "Install timings (Internal storage): total 10.125s, fetch 5.250s, Zstd 0.500s, AES-CTR 0.125s, write 3.125s, SHA-256 0.625s, other 0.500s"
+	diagnostic := "NCAs written 1, reused 0, metadata 1 | " + timings
+	require.Equal(t, 200, post(base+"/jobs/2/status", "state=complete&phase=commit&diagnostic="+url.QueryEscape(diagnostic)).Code)
 	require.Equal(t, "catalog 2", get(base+"/poll", nil).Body.String())
 	require.Contains(t, session.Snapshot().Diagnostics, "Install complete commit")
+	require.Contains(t, session.Snapshot().Diagnostics, diagnostic)
 	require.NotContains(t, session.Snapshot().Diagnostics, session.pairCode)
 }
 
