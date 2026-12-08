@@ -108,6 +108,10 @@ func jobLabel(action string) string {
 		return "File copy"
 	case "copy-folder":
 		return "Folder copy"
+	case "sd-download":
+		return "File download"
+	case "sd-delete":
+		return "File deletion"
 	case "update":
 		return "Companion update"
 	case "delete":

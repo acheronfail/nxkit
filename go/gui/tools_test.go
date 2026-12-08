@@ -581,11 +581,11 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		require.NotNil(t, switchHeading)
 		require.Greater(t, driver.AbsolutePositionForObject(switchHeading).Y, lastChoiceBottom)
 		pickerScroll.ScrollToBottom()
-		send := findVisibleButtonByText(t, tab, "Send files")
+		send := findVisibleButtonByText(t, tab, "SD Card")
 		require.True(t, positionInObject(driver.AbsolutePositionForObject(send).Add(fyne.NewPos(5, 5)), pickerScroll))
 		drop(send, replacement)
 		requireTabLabel(t, tab, "No file or folder selected")
-		requireTabLabel(t, tab, "Connect a Switch to send files.")
+		requireTabLabel(t, tab, "Connect a Switch to access its SD card.")
 	}
 }
 

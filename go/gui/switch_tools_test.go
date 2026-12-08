@@ -107,7 +107,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	checkDisabled(search, refresh, choosePackage, chooseFile, update, chooseFolder, sd, internal)
 	requireTabLabel(t, browse.region, "Connect a Switch to browse installed titles.")
 	requireTabLabel(t, install.region, "Connect a Switch to install titles.")
-	requireTabLabel(t, copyFile.region, "Connect a Switch to send files.")
+	requireTabLabel(t, copyFile.region, "Connect a Switch to access its SD card.")
 	install.drop("example.nsz")
 	copyFile.drop("example.nro")
 	requireTabLabel(t, install.region, "No package selected")
@@ -126,7 +126,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	require.False(t, refresh.Disabled())
 	require.False(t, choosePackage.Disabled())
 	checkDisabled(chooseFile, update, chooseFolder)
-	requireTabLabel(t, copyFile.region, "Use NXKit Companion 1.4 or newer to send files.")
+	requireTabLabel(t, copyFile.region, "Use NXKit Companion 1.4 or newer to copy files to the SD card.")
 
 	s.Device.FileCopy = true
 	render()
@@ -195,14 +195,14 @@ func TestInstallPackageSpaceCheckShowsActivityWhilePending(t *testing.T) {
 	checkActivity(false)
 }
 
-func TestSendFilesSelectsFoldersFromPickerAndDrop(t *testing.T) {
+func TestSDCardSelectsUploadFoldersFromPickerAndDrop(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
 	folder := t.TempDir()
 	file := filepath.Join(folder, "00")
 	require.NoError(t, os.WriteFile(file, nil, 0600))
 	deps := defaultToolsTabDependencies()
 	deps.chooseFolder = func(title string, pick func(string)) {
-		require.Equal(t, "Choose a folder to send", title)
+		require.Equal(t, "Choose a folder to copy", title)
 		pick(folder)
 	}
 	tools, _, _, pane := newSwitchTools(deps)
@@ -235,12 +235,12 @@ func TestSendFilesSelectsFoldersFromPickerAndDrop(t *testing.T) {
 	test.Tap(choose)
 	render(device)
 	requireTabLabel(t, pane.region, folder)
-	require.False(t, findVisibleButtonByText(t, pane.region, "Send folder").Disabled())
+	require.False(t, findVisibleButtonByText(t, pane.region, "Copy folder").Disabled())
 
 	pane.drop(file)
 	render(device)
 	requireTabLabel(t, pane.region, file)
-	require.False(t, findVisibleButtonByText(t, pane.region, "Send file").Disabled())
+	require.False(t, findVisibleButtonByText(t, pane.region, "Copy file").Disabled())
 	require.Nil(t, findOverwrite())
 	device.FileReplace = true
 	render(device)
@@ -251,9 +251,63 @@ func TestSendFilesSelectsFoldersFromPickerAndDrop(t *testing.T) {
 	require.True(t, overwrite.Checked)
 	pane.drop(folder)
 	render(device)
-	require.False(t, findVisibleButtonByText(t, pane.region, "Send folder").Disabled())
+	require.False(t, findVisibleButtonByText(t, pane.region, "Copy folder").Disabled())
 	require.False(t, overwrite.Visible())
 	require.False(t, overwrite.Checked)
+}
+
+func TestSDCardEnablesFileActionsForCurrentListing(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools, _, _, pane := newSwitchTools(defaultToolsTabDependencies())
+	s := switchlink.Snapshot{Connected: true, Device: switchlink.Device{FileCopy: true, SDFiles: true}}
+	s.Folders = switchlink.FolderListing{Revision: 1, Path: "switch", Entries: []switchlink.SDEntry{
+		{Name: "apps", IsFolder: true}, {Name: "settings.ini"},
+	}}
+	render := func() {
+		tools.snapshot = s
+		for _, update := range tools.render {
+			update(s)
+		}
+	}
+	render()
+	download := findVisibleButtonByText(t, pane.region, "Copy to computer…")
+	remove := findVisibleButtonByText(t, pane.region, "Delete file…")
+	var list *widget.List
+	visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
+		if browser, ok := object.(*widget.List); ok {
+			list = browser
+		}
+	})
+	require.NotNil(t, list)
+	require.Equal(t, 2, list.Length())
+	row := list.CreateItem().(*fyne.Container)
+	list.UpdateItem(0, row)
+	require.Equal(t, theme.FolderIcon(), row.Objects[1].(*widget.Icon).Resource)
+	list.UpdateItem(1, row)
+	require.Equal(t, theme.FileIcon(), row.Objects[1].(*widget.Icon).Resource)
+	require.Equal(t, "settings.ini", row.Objects[0].(*widget.Label).Text)
+	checkDisabled := func(disabled bool) {
+		t.Helper()
+		require.Equal(t, disabled, download.Disabled())
+		require.Equal(t, disabled, remove.Disabled())
+	}
+	list.Select(0)
+	checkDisabled(true)
+	list.Select(1)
+	checkDisabled(false)
+	s.Job = switchlink.Job{ID: 1, Action: "sd-delete", Name: "settings.ini", State: "running"}
+	render()
+	checkDisabled(true)
+	requireTabLabel(t, pane.region, "Deleting file…")
+	s.Job.State = "complete"
+	s.Folders = switchlink.FolderListing{Revision: 2, Path: "switch", Pending: true}
+	render()
+	checkDisabled(true)
+	require.Zero(t, list.Length())
+	requireTabLabel(t, pane.region, "Reading SD card…")
+	s.Folders.Pending = false
+	render()
+	requireTabLabel(t, pane.region, "This folder is empty.")
 }
 
 func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {

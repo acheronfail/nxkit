@@ -68,14 +68,14 @@ type fileTool struct {
 func newToolsTab(deps toolsTabDependencies) toolsTab {
 	split := newSplitAndRejoinTool(deps)
 	convert := newPackageConversionTool(deps)
-	live, browse, install, send := newSwitchTools(deps)
+	live, browse, install, sdCard := newSwitchTools(deps)
 	inspect := newPackageInspector(deps, install)
 	workspace := newToolsWorkspace(
 		toolsPickerGroup{heading: "Files", items: []toolsPickerItem{
 			split, convert, singleToolItem(inspect), singleToolItem(newNROInspector(deps)),
 		}},
 		toolsPickerGroup{heading: "Connected Switch", items: []toolsPickerItem{
-			singleToolItem(browse), singleToolItem(install), singleToolItem(send), singleToolItem(live.savesPane(deps)),
+			singleToolItem(browse), singleToolItem(install), singleToolItem(sdCard), singleToolItem(live.savesPane(deps)),
 		}},
 	)
 	return toolsTab{content: workspace, refreshKeys: func() {

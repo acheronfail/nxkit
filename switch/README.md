@@ -60,13 +60,19 @@ bulk restore stops early, NXKit reports how many saves were already restored.
 Install the game on the target Switch if NXKit needs to create a missing save.
 The tool handles account and shared game saves in the NXKit backup format.
 
-In **Send files**, choose or drop a local file or folder. Select **Choose SD
-folder** to browse the Switch SD card or enter a new destination path. The default
-is `/switch`. Folder transfers require Companion 1.15 or later and keep the
-folder name and its contents. With Companion 1.19 or later, select **Overwrite
-existing file** to replace a file with the same name. NXKit keeps the original
-file in place while receiving the new copy. To resend a folder with the same
-name, choose another SD folder or rename the local folder.
+In **SD Card**, Companion 1.20 or later lets you browse the SD card over USB or
+Wi-Fi. Start in `/switch`, select a folder to open it, or use **Up** to move to
+its parent. Select a file and choose **Copy to computer** to save a local copy,
+or choose **Delete file** and confirm to permanently remove it from the card.
+
+To copy to the SD card, choose or drop a local file or folder and select **Copy
+file** or **Copy folder**. The current SD folder is the destination. Use **Enter
+path** to enter an existing or new folder path. Older companions use **Choose SD
+folder** for the destination. Folder uploads require Companion 1.15 or later and
+keep the folder name and its contents. With Companion 1.19 or later, select
+**Overwrite existing file** to replace a file with the same name. NXKit keeps the
+original file in place while receiving the new copy. To resend a folder with the
+same name, choose another SD folder or rename the local folder.
 
 For a FAT32 split folder containing `00`, `01`, and the remaining numbered parts,
 select **Set archive bit for numbered parts** if you want Horizon to recognize
@@ -106,7 +112,7 @@ and reinstalls. The desktop disables cancellation when the companion reaches
 ticket import or commit.
 
 On Switch system version 5.0.0 and later, the companion pauses Auto-Sleep while
-checking packages, installing titles, transferring saves, receiving files, and updating itself.
+checking packages, installing titles, transferring saves or files, and updating itself.
 Normal Auto-Sleep behavior resumes when the operation ends.
 
 ## Device diagnostics

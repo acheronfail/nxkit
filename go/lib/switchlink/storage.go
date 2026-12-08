@@ -36,8 +36,16 @@ type FolderListing struct {
 	Pending  bool
 	Path     string
 	Names    []string
+	Entries  []SDEntry
 	Error    string
 }
+
+type SDEntry struct {
+	Name     string
+	IsFolder bool
+}
+
+func ValidSDFolder(path string) bool { return path == "" || validSDPath(path) }
 
 func (s *Session) InspectPackage(path string) error {
 	pkg, err := OpenPackage(path)
@@ -59,12 +67,12 @@ func (s *Session) InspectPackage(path string) error {
 }
 
 func (s *Session) BrowseFolders(path string) error {
-	if path != "" && !validSDPath(path) {
+	if !ValidSDFolder(path) {
 		return errors.New("invalid SD folder path")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.connected() || !s.device.Storage || s.job.Active() {
+	if !s.connected() || !(s.device.Storage || s.device.SDFiles) || s.job.Active() {
 		return errors.New("connect an idle Switch with an updated companion")
 	}
 	s.folders = FolderListing{Revision: s.folders.Revision + 1, Pending: true, Path: path}
@@ -149,6 +157,31 @@ func (s *Session) reportFolders(w http.ResponseWriter, r *http.Request) {
 		s.folders.Pending = false
 		if status != "ok" {
 			s.folders.Error = "Could not list this SD card folder."
+			if s.device.SDFiles && status == "error" && entries != "" {
+				s.folders.Error = oneLine(entries, 160)
+			}
+		} else if s.device.SDFiles {
+			prefix := s.folders.Path
+			if prefix != "" {
+				prefix += "/"
+			}
+			for line := range strings.SplitSeq(entries, "\n") {
+				kind, name, ok := strings.Cut(line, "\t")
+				if !ok || (kind != "d" && kind != "f") || strings.Contains(name, "/") || !validSDPath(prefix+name) {
+					continue
+				}
+				s.folders.Entries = append(s.folders.Entries, SDEntry{Name: name, IsFolder: kind == "d"})
+			}
+			slices.SortFunc(s.folders.Entries, func(a, b SDEntry) int {
+				if a.IsFolder != b.IsFolder {
+					if a.IsFolder {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(a.Name, b.Name)
+			})
+			s.folders.Entries = slices.Compact(s.folders.Entries)
 		} else {
 			for name := range strings.SplitSeq(entries, "\n") {
 				if validSDPath(name) && !strings.Contains(name, "/") {

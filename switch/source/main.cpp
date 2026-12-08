@@ -36,7 +36,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.19";
+constexpr const char* companionVersion = "1.20";
 constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
@@ -306,7 +306,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1";
+        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1&sdfiles=1";
 }
 
 struct Status {
@@ -317,6 +317,7 @@ struct Status {
     std::string message;
     std::string diagnostic;
     std::string backupDigest;
+    std::string fileDigest;
     std::string name;
     std::string item;
     const char* destination = "";
@@ -339,6 +340,7 @@ bool sendStatus(SessionClient& http, const std::string& url, const Status& event
         "&message=" + encode(std::string_view(event.message).substr(0, 352)) +
         "&diagnostic=" + encode(std::string_view(event.diagnostic).substr(0, diagnosticLimit));
     if (!event.backupDigest.empty()) body += "&backup_hash=" + event.backupDigest;
+    if (!event.fileDigest.empty()) body += "&file_hash=" + event.fileDigest;
     if (*event.destination || std::string_view(event.phase).substr(0, 5) == "save-") {
         body += "&item=" + encode(std::string_view(event.item).substr(0, 80)) +
             "&elapsed=" + std::to_string(event.elapsed) + "&rate=" + std::to_string(event.rate) +
@@ -866,6 +868,42 @@ Status copyToSD(SessionClient& client, const std::string& job, uint64_t size, co
     return result;
 }
 
+Status downloadSDFile(SessionClient& http, const std::string& job, std::string_view path, PadState& pad) {
+    Status result;
+    result.phase = "sd-download";
+    Clock::time_point reported{};
+    bool canceled = false, lost = false;
+    const auto progress = [&](uint64_t bytes, uint64_t total) {
+        result.written = bytes;
+        result.total = total;
+        padUpdate(&pad);
+        canceled = !appletMainLoop() || (padGetButtonsDown(&pad) & HidNpadButton_B);
+        if (canceled) return false;
+        const auto now = Clock::now();
+        if (reported != Clock::time_point{} && now - reported < std::chrono::milliseconds(300)) return true;
+        reported = now;
+        draw("Copying file to the computer", byteSize(bytes) + " / " + byteSize(total), "B  Cancel");
+        std::string reply;
+        lost = !sendStatus(http, job + "/status", result, reply);
+        canceled = reply == "cancel";
+        return !lost && !canceled;
+    };
+    const auto send = [&](uint64_t offset, std::string_view chunk) {
+        std::string reply;
+        long code = 0;
+        lost = !http.post(job + "/file/" + std::to_string(offset), chunk, "Content-Type: application/octet-stream",
+                          nullptr, reply, code);
+        canceled = code == 409 && reply.find("Transfer canceled") == 0;
+        return !lost && code == 204;
+    };
+    result.message = nxkit::sendSdFile(path, result.fileDigest, progress, send);
+    result.state = canceled ? "canceled" : result.message.empty() ? "complete" : "failed";
+    if (canceled) result.message = "File download canceled";
+    else if (lost) result.message = "Lost the connection to NXKit";
+    else if (result.message.empty()) result.message = "File saved to the computer";
+    return result;
+}
+
 Status deleteTitle(uint64_t titleId) {
     Status result;
     result.state = "failed";
@@ -993,17 +1031,24 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
 
         if (!pendingResultUrl.empty()) {
             std::string response;
-                if (sendStatus(http, pendingResultUrl, pendingResult, response)) {
+            if (sendStatus(http, pendingResultUrl, pendingResult, response)) {
                 pendingResultUrl.clear();
-                    if (response == "backup-failed" || response == "backup-canceled") {
-                        const bool canceled = response == "backup-canceled";
-                        pendingResult.state = canceled ? "canceled" : "failed";
+                const bool backup = response == "backup-failed" || response == "backup-canceled";
+                const bool download = response == "download-failed" || response == "download-canceled";
+                if (backup || download) {
+                    const bool canceled = response == "backup-canceled" || response == "download-canceled";
+                    pendingResult.state = canceled ? "canceled" : "failed";
+                    if (backup) {
                         pendingResult.message = canceled ? "Save export canceled" :
                             "NXKit could not save the backup on the computer";
-                        showResult();
-                        showConnected();
+                    } else {
+                        pendingResult.message = canceled ? "File download canceled" :
+                            "NXKit could not save the file on the computer";
                     }
+                    showResult();
+                    showConnected();
                 }
+            }
             // A failed status report can be retried while the session is idle.
             transferSleepGuard.reset();
         }
@@ -1102,21 +1147,42 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                     std::string reply;
                     long code = 0;
                     http.post(url, info, form, nullptr, reply, code);
-                } else if (action.substr(0, 8) == "folders ") {
+                } else if (action.substr(0, 8) == "folders " || action.substr(0, 8) == "sd-list ") {
+                    const bool includeFiles = action.front() == 's';
                     action.remove_prefix(8);
                     const auto newline = action.find('\n');
                     if (newline != std::string_view::npos && idNumber(action.substr(0, newline), id)) {
-                        std::vector<std::string> folders;
-                        std::string listing;
-                        if (nxkit::listSdFolders(action.substr(newline + 1), folders)) {
-                            listing = "ok\n";
-                            for (const auto& name : folders) listing += name + '\n';
-                        } else {
-                            listing = "error\nCould not list this SD card folder";
-                        }
+                        const auto listing = nxkit::listSdEntries(action.substr(newline + 1), includeFiles);
                         std::string reply;
                         long code = 0;
                         http.post(base + "/folders/" + std::to_string(id), listing, text, nullptr, reply, code);
+                    }
+                } else if (action.substr(0, 12) == "sd-download " || action.substr(0, 10) == "sd-delete ") {
+                    const bool download = action.substr(0, 12) == "sd-download ";
+                    action.remove_prefix(download ? 12 : 10);
+                    const auto newline = action.find('\n');
+                    if (newline != std::string_view::npos && idNumber(action.substr(0, newline), id)) {
+                        const auto job = base + "/jobs/" + std::to_string(id);
+                        const auto path = action.substr(newline + 1);
+                        if (download) {
+                            transferSleepGuard.emplace();
+                            pendingResult = downloadSDFile(http, job, path, pad);
+                        } else {
+                            pendingResult = {};
+                            pendingResult.phase = "sd-delete";
+                            std::string reply;
+                            if (sendStatus(http, job + "/status", pendingResult, reply) && reply == "continue") {
+                                pendingResult.message = nxkit::deleteSdFile(path);
+                                pendingResult.state = pendingResult.message.empty() ? "complete" : "failed";
+                                if (pendingResult.message.empty()) pendingResult.message = "File deleted from the SD card";
+                            } else {
+                                pendingResult.state = "failed";
+                                pendingResult.message = "Lost the connection to NXKit before deleting the file";
+                            }
+                        }
+                        pendingResultUrl = job + "/status";
+                        nextStorage = Clock::time_point{};
+                        showResult();
                     }
                 } else if (action.substr(0, 8) == "install ") {
                     action.remove_prefix(8);

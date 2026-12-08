@@ -124,6 +124,10 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Restoring saves"
 		case "delete":
 			phase = "Deleting title…"
+		case "sd-delete":
+			phase = "Deleting file…"
+		case "sd-download":
+			phase = "Copying file to the computer"
 		}
 		return phase, toolRunning, widget.MediumImportance
 	case "complete":
@@ -190,18 +194,41 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		meters.Add(overall.view)
 	}
 	meters.Add(file.view)
-	panel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(4),
+	transferPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(4),
 		switchFieldAction(container.NewVBox(newSectionHeading(heading), jobName), container.NewCenter(cancel)),
 		phaseLabel, meters, widget.NewSeparator(), metrics,
 	))
+	panel := transferPanel
+	var sdPanel *fyne.Container
+	var renderSD func(switchlink.Snapshot)
+	if fileCopy {
+		sdPanel, renderSD = t.sdFileProgress()
+		panel = container.NewStack(transferPanel, sdPanel)
+	}
 	matches := func(action string) bool {
 		if fileCopy {
-			return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "update"
+			return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "update" ||
+				action == "sd-download" || action == "sd-delete"
 		}
 		return action == "install"
 	}
 	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job
+		if fileCopy {
+			sdAction := job.Action == "sd-download" || job.Action == "sd-delete"
+			layoutChanged := sdPanel.Visible() != sdAction
+			setToolVisible(sdPanel, sdAction)
+			setToolVisible(transferPanel, !sdAction)
+			if sdAction {
+				renderSD(s)
+			}
+			if layoutChanged && pane.onLayout != nil {
+				pane.onLayout()
+			}
+			if sdAction {
+				return
+			}
+		}
 		if job.ID == 0 {
 			overall.update(0, 0, "", false)
 			file.update(0, 0, "", false)
@@ -275,4 +302,37 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		setLabel(free, freeText)
 		setLabel(capacity, capacityText)
 	})
+}
+
+func (t *switchTools) sdFileProgress() (*fyne.Container, func(switchlink.Snapshot)) {
+	heading, name := toolHeading(""), newPathLabel("")
+	meter := newSwitchProgressMeter("Transfer progress")
+	cancel := widget.NewButton("Cancel", func() {
+		if t.session != nil {
+			t.session.Cancel()
+			t.update()
+		}
+	})
+	panel := switchControlPanel(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view)
+	return panel, func(s switchlink.Snapshot) {
+		job := s.Job
+		label, _, importance := switchJobState(job, s.Connected)
+		if job.Action == "sd-delete" && job.Phase == "" && s.Connected {
+			label = "Deleting file…"
+		}
+		if heading.Importance != importance {
+			heading.Importance = importance
+			heading.Refresh()
+		}
+		setLabel(heading, label)
+		setLabel(name, job.Name)
+		download := job.Action == "sd-download"
+		setToolVisible(cancel, download)
+		setToolVisible(meter.view, download)
+		setToolEnabled(cancel, s.Connected && !job.Canceling)
+		if download {
+			meter.update(job.Written, job.Total, "", s.Connected && !job.Canceling)
+		}
+		panel.Refresh()
+	}
 }

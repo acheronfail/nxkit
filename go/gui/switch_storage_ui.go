@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"path"
@@ -85,26 +86,43 @@ func (d switchDestination) render(space switchlink.Space, estimate switchlink.Sp
 	setToolEnabled(d.button, ready && shortfall == 0)
 }
 
+func enterSDFolder(initial string, choose func(string)) {
+	entry := widget.NewEntry()
+	entry.SetText("/" + initial)
+	relativePath := func(value string) string {
+		return strings.Trim(strings.TrimPrefix(strings.TrimSpace(value), "sdmc:"), "/")
+	}
+	entry.Validator = func(value string) error {
+		if !switchlink.ValidSDFolder(relativePath(value)) {
+			return errors.New("enter a valid path on the SD card")
+		}
+		return nil
+	}
+	dialog.ShowForm("Enter an SD folder", "Use folder", "Cancel",
+		[]*widget.FormItem{widget.NewFormItem("SD path", entry)}, func(ok bool) {
+			if ok {
+				choose(relativePath(entry.Text))
+			}
+		}, mainWindow)
+}
+
 func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
-	if t.session == nil || !t.snapshot.Connected {
+	session := t.session
+	if session == nil || !t.snapshot.Connected {
 		return
 	}
 	manual := func() {
-		entry := widget.NewEntry()
-		entry.SetText("/" + initial)
-		dialog.ShowForm("Enter an SD folder", "Use folder", "Cancel",
-			[]*widget.FormItem{widget.NewFormItem("SD path", entry)}, func(ok bool) {
-				if ok && t.snapshot.Connected {
-					choose(strings.Trim(strings.TrimSpace(entry.Text), "/"))
-				}
-			}, mainWindow)
+		enterSDFolder(initial, func(path string) {
+			if t.session == session && t.snapshot.Connected {
+				choose(path)
+			}
+		})
 	}
 	if !t.snapshot.Device.Storage {
 		manual()
 		return
 	}
 
-	session := t.session
 	directory := initial
 	location := newPathLabel("/" + directory)
 	feedback, setFeedback := newActivityStatus(toolText(""))

@@ -198,35 +198,109 @@ std::string companionPath(const char* argv0) {
     return "switch/nxkit-companion.nro";
 }
 
-bool listSdFolders(std::string_view relativePath, std::vector<std::string>& folders) {
-    if (!relativePath.empty() && !validPath(relativePath)) return false;
-    const std::string path = "sdmc:/" + std::string(relativePath);
-    DIR* dir = opendir(path.c_str());
-    if (!dir) return false;
-    bool ok = true;
-    size_t bytes = 0;
+std::string listSdEntries(std::string_view relativePath, bool includeFiles) {
+    constexpr auto cannotList = "error\nCould not list this SD card folder.";
+    if (!relativePath.empty() && !validPath(relativePath)) return cannotList;
+    const std::string directory = "sdmc:/" + std::string(relativePath);
+    DIR* dir = opendir(directory.c_str());
+    if (!dir) {
+        if (includeFiles && !relativePath.empty() && errno == ENOENT)
+            return "error\nCopy a file or folder here to create this SD folder.";
+        return cannotList;
+    }
+    const auto prefix = directory + (relativePath.empty() ? "" : "/");
+    std::string listing = "ok\n";
     while (true) {
         errno = 0;
         const dirent* entry = readdir(dir);
         if (!entry) {
-            ok = errno == 0;
+            if (errno) listing = cannotList;
             break;
         }
         const std::string_view name(entry->d_name);
         if (!validPath(name) || name.find('/') != std::string_view::npos ||
             (!relativePath.empty() && relativePath.size() + 1 + name.size() > 384)) continue;
-        if (entry->d_type != DT_DIR) {
-            if (entry->d_type != DT_UNKNOWN) continue;
+        bool folder = entry->d_type == DT_DIR, file = entry->d_type == DT_REG;
+        if (entry->d_type == DT_UNKNOWN) {
             struct stat information{};
-            const auto entryPath = path + (relativePath.empty() ? "" : "/") + std::string(name);
-            if (stat(entryPath.c_str(), &information) || !S_ISDIR(information.st_mode)) continue;
+            const auto path = prefix + std::string(name);
+            if (lstat(path.c_str(), &information) != 0) continue;
+            folder = S_ISDIR(information.st_mode);
+            file = S_ISREG(information.st_mode);
         }
-        bytes += name.size() + 1;
-        if (bytes > 256 * 1024) { ok = false; break; }
-        folders.emplace_back(name);
+        if (!folder && !(includeFiles && file)) continue;
+        if (includeFiles) listing += folder ? "d\t" : "f\t";
+        listing.append(name);
+        listing += '\n';
+        if (listing.size() > 256 * 1024) {
+            listing = "error\nThis folder contains too many items to display.";
+            break;
+        }
     }
     closedir(dir);
-    return ok;
+    return listing;
+}
+
+std::string deleteSdFile(std::string_view relativePath) {
+    if (!validPath(relativePath)) return "Invalid SD card path";
+    const auto path = "sdmc:/" + std::string(relativePath);
+    struct stat info{};
+    if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode))
+        return "The selected SD file is no longer available";
+    if (unlink(path.c_str()) != 0) return "Could not delete the file from the SD card";
+    return {};
+}
+
+std::string sendSdFile(std::string_view relativePath, std::string& digest,
+                       const std::function<bool(uint64_t, uint64_t)>& progress,
+                       const std::function<bool(uint64_t, std::string_view)>& send) {
+    if (!validPath(relativePath)) return "Invalid SD card path";
+    const auto path = "sdmc:/" + std::string(relativePath);
+    struct stat info{};
+    if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0)
+        return "The selected SD file is no longer available";
+    const int file = open(path.c_str(), O_RDONLY);
+    if (file < 0) return "Could not open the file on the SD card";
+    const auto size = static_cast<uint64_t>(info.st_size);
+    std::vector<char> buffer(512 * 1024);
+    Sha256Context hash{};
+    sha256ContextCreate(&hash);
+    std::string error;
+    uint64_t offset = 0;
+    while (true) {
+        if (!progress(offset, size)) {
+            error = "File download canceled";
+            break;
+        }
+        const auto count = read(file, buffer.data(), std::min<uint64_t>(buffer.size(), size - offset + 1));
+        if (count < 0) {
+            error = "Could not read the file on the SD card";
+            break;
+        }
+        if (uint64_t(count) > size - offset || (count == 0 && size != offset)) {
+            error = "The SD file changed during the download";
+            break;
+        }
+        if (count == 0) break;
+        if (!send(offset, {buffer.data(), size_t(count)})) {
+            error = "Could not send the file to NXKit";
+            break;
+        }
+        sha256ContextUpdate(&hash, buffer.data(), count);
+        offset += count;
+    }
+    close(file);
+    if (!error.empty()) return error;
+
+    uint8_t bytes[32];
+    sha256ContextGetHash(&hash, bytes);
+    constexpr char hex[] = "0123456789abcdef";
+    digest.clear();
+    for (const auto byte : bytes) {
+        digest += hex[byte >> 4];
+        digest += hex[byte & 15];
+    }
+    return {};
 }
 
 std::string receiveFile(dbi::io::ContentSource& source, uint64_t size,

@@ -126,6 +126,10 @@ func switchJobResultTitles(action string) (operation, success string) {
 		return "Folder transfer", "Folder saved to the SD card"
 	case "copy", "copy-replace":
 		return "File transfer", "File saved to the SD card"
+	case "sd-download":
+		return "File download", "File saved to the computer"
+	case "sd-delete":
+		return "File deletion", "File deleted from the SD card"
 	case "update":
 		return "Companion update", "Companion updated"
 	case "save-export":

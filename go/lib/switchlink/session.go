@@ -34,6 +34,7 @@ type Device struct {
 	FileCopy    bool
 	FileReplace bool
 	FolderCopy  bool
+	SDFiles     bool
 	Storage     bool
 	Artwork     bool
 	Deletion    bool
@@ -125,7 +126,7 @@ type Session struct {
 	inspectPkg     *Package
 	folders        FolderListing
 	saves          SaveInventory
-	saveExport     *saveExport
+	incoming       *incomingFile
 	events         []string
 }
 
@@ -221,7 +222,8 @@ func newSession() (*Session, *http.ServeMux, error) {
 	mux.HandleFunc("POST /v1/session/{token}/inspect/{id}", s.withPeer(s.reportInspection))
 	mux.HandleFunc("POST /v1/session/{token}/folders/{id}", s.withPeer(s.reportFolders))
 	mux.HandleFunc("POST /v1/session/{token}/saves/{id}", s.withPeer(s.reportSaves))
-	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/backup/{offset}", s.withPeer(s.uploadSaveChunk))
+	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/backup/{offset}", s.withPeer(s.receiveFileChunk("save-export")))
+	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/file/{offset}", s.withPeer(s.receiveFileChunk("sd-download")))
 	return s, mux, nil
 }
 
@@ -251,7 +253,7 @@ func (s *Session) closeDiscovery() {
 }
 
 func (s *Session) closeJobFiles() {
-	s.closeSaveExport()
+	s.closeIncomingFile()
 	if s.pkg != nil {
 		s.pkg.Close()
 		s.pkg = nil
@@ -332,7 +334,7 @@ func (s *Session) Cancel() {
 	if !s.job.Active() {
 		return
 	}
-	if s.job.Action == "delete" && s.job.dispatched {
+	if (s.job.Action == "delete" || s.job.Action == "sd-delete") && s.job.dispatched {
 		return
 	}
 	if s.job.dispatched {
@@ -385,6 +387,7 @@ func (s *Session) attachPeer(r *http.Request) {
 		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
 		FolderCopy: r.PostFormValue("foldercopy") == "1", FileReplace: r.PostFormValue("filereplace") == "1",
+		SDFiles: r.PostFormValue("sdfiles") == "1",
 		Storage: r.PostFormValue("storage") == "1",
 		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
 		SaveBackups: r.PostFormValue("saves") == "1",
@@ -428,13 +431,19 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "save-export %d %s", s.job.ID, s.job.Target)
 		case "delete":
 			fmt.Fprintf(w, "delete %d %d %s", s.job.ID, s.catalogResult, s.job.Target)
+		case "sd-download", "sd-delete":
+			fmt.Fprintf(w, "%s %d\n%s", s.job.Action, s.job.ID, s.job.Target)
 		default:
 			fmt.Fprintf(w, "%s %d %d\n%s", s.job.Action, s.job.ID, s.pkg.Size(), s.job.Target)
 		}
 	case s.job.Active():
 		w.WriteHeader(http.StatusNoContent)
 	case s.folders.Pending:
-		fmt.Fprintf(w, "folders %d\n%s", s.folders.Revision, s.folders.Path)
+		command := "folders"
+		if s.device.SDFiles {
+			command = "sd-list"
+		}
+		fmt.Fprintf(w, "%s %d\n%s", command, s.folders.Revision, s.folders.Path)
 	case s.inspection.Pending:
 		fmt.Fprintf(w, "inspect %d", s.inspection.Revision)
 	case s.saves.Pending:
@@ -527,12 +536,19 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	}
 	reportedState := state
 	message := oneLine(r.PostFormValue("message"), 384)
-	if state == "complete" && s.job.Action == "save-export" {
-		size, _ := strconv.ParseUint(r.PostFormValue("written"), 10, 64)
+	if state == "complete" && (s.job.Action == "save-export" || s.job.Action == "sd-download") {
+		isBackup := s.job.Action == "save-export"
+		label, digestField := "File download", "file_hash"
+		if isBackup {
+			label, digestField = "Save export", "backup_hash"
+		}
+		size, sizeErr := strconv.ParseUint(r.PostFormValue("written"), 10, 64)
 		if s.job.Canceling {
-			state, message = "canceled", "Save export canceled"
-		} else if err := s.publishSaveExport(size, r.PostFormValue("backup_hash")); err != nil {
-			state, message = "failed", "Could not save the backup. "+err.Error()
+			state, message = "canceled", label+" canceled"
+		} else if sizeErr != nil || (isBackup && size == 0) {
+			state, message = "failed", label+" could not be verified."
+		} else if err := s.publishIncomingFile(size, r.PostFormValue(digestField)); err != nil {
+			state, message = "failed", "Could not save the file. "+err.Error()
 		}
 	}
 	phase := oneLine(r.PostFormValue("phase"), 48)
@@ -566,6 +582,12 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 		s.closeJobFiles()
 		if s.job.Action == "save-restore" {
 			s.refreshSaves()
+		}
+		if s.device.SDFiles && s.folders.Revision != 0 {
+			switch s.job.Action {
+			case "copy", "copy-replace", "copy-folder", "update", "sd-delete":
+				s.folders = FolderListing{Revision: s.folders.Revision + 1, Pending: true, Path: s.folders.Path}
+			}
 		}
 		if s.inspectPkg != nil && s.job.Action == "install" {
 			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}

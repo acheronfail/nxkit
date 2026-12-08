@@ -5,12 +5,15 @@
 #include <functional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace nxkit {
 
 std::string companionPath(const char* argv0);
-bool listSdFolders(std::string_view relativePath, std::vector<std::string>& folders);
+std::string listSdEntries(std::string_view relativePath, bool includeFiles);
+std::string deleteSdFile(std::string_view relativePath);
+std::string sendSdFile(std::string_view relativePath, std::string& digest,
+                       const std::function<bool(uint64_t, uint64_t)>& progress,
+                       const std::function<bool(uint64_t, std::string_view)>& send);
 
 // Passing this to receiveFile permits replacing a file at the destination.
 struct FileReplacement {

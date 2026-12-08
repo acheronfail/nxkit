@@ -158,6 +158,7 @@ func (s *Session) usbDisconnected(err error) {
 	}
 	s.peer, s.lastSeen = "", time.Time{}
 	s.device = Device{}
+	s.folders = FolderListing{Revision: s.folders.Revision + 1}
 	s.saves = SaveInventory{Revision: s.saves.Revision + 1}
 	s.titles, s.catalogWarning = nil, ""
 	s.artwork = titleArtwork{revision: s.artwork.revision + 1}
