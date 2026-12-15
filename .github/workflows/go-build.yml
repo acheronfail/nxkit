@@ -96,9 +96,13 @@ jobs:
             artifact-path: go/dist/nxkit-linux-amd64.zip
           - target: macos-arm64
             os: macos-15
+            just-arch: aarch64
+            just-sha256: 50ae3e996c974a0bf32ea7d10f495070df33f1b43e0616b2769e3d4821ed8f48
             artifact-path: go/dist/NXKit-macos-arm64.app.tar.gz
           - target: macos-amd64
             os: macos-15-intel
+            just-arch: x86_64
+            just-sha256: 9a09cfef66aaa79da58203970103a0684307716caaabd3e9844cacc4dc0f4023
             artifact-path: go/dist/NXKit-macos-amd64.app.tar.gz
           - target: windows-amd64
             os: windows-latest
@@ -134,7 +138,25 @@ jobs:
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install just libusb pkg-config
+        shell: bash
+        env:
+          JUST_VERSION: '1.58.0'
+          JUST_ARCH: ${{ matrix.just-arch }}
+          JUST_SHA256: ${{ matrix.just-sha256 }}
+        run: |
+          set -euo pipefail
+          if ! pkg-config --exists libusb-1.0; then
+            brew install libusb pkg-config
+          fi
+
+          # Homebrew can build LLVM and Rust from source for just on Intel Macs.
+          cd "$RUNNER_TEMP"
+          archive="just-${JUST_VERSION}-${JUST_ARCH}-apple-darwin.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/casey/just/releases/download/$JUST_VERSION/$archive"
+          echo "$JUST_SHA256  $archive" | shasum -a 256 -c -
+          mkdir -p just-bin
+          tar -xzf "$archive" -C just-bin just
+          echo "$RUNNER_TEMP/just-bin" >> "$GITHUB_PATH"
 
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
