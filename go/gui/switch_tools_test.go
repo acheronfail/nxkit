@@ -71,6 +71,12 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	mode.SetSelected("USB")
 	check(true, false, false)
 	require.Empty(t, tools.connectionErr)
+	tools.session = &switchlink.Session{}
+	tools.stop = make(chan struct{})
+	tools.session.Close()
+	tools.update()
+	require.Nil(t, tools.session)
+	check(true, false, false)
 	mode.SetSelected("Wi-Fi")
 	tools.update()
 	check(false, true, false)

@@ -141,8 +141,7 @@ bool UsbBulk::fail(const char* message, Result rc) {
     return false;
 }
 
-bool UsbBulk::transfer(UsbDsEndpoint* endpoint, size_t size, u64 timeout,
-                       bool (*cancel)(void*), void* context) {
+bool UsbBulk::transfer(UsbDsEndpoint* endpoint, size_t size, u64 timeout) {
     if (!available() || !endpoint || !buffer_ || size == 0 || size > usbChunkSize) return false;
 
     u32 request = 0;
@@ -152,8 +151,11 @@ bool UsbBulk::transfer(UsbDsEndpoint* endpoint, size_t size, u64 timeout,
     while (true) {
         rc = eventWait(&endpoint->CompletionEvent, waitSlice);
         if (R_SUCCEEDED(rc)) break;
-        if (cancel && cancel(context)) {
+        // Do not wait out a full transfer timeout on a stalled goodbye.
+        // Only sample B while idle, so jobs retain their own cancellation rules.
+        if (wait_ == Wait::Disconnect || (wait_ == Wait::Idle && cancel_(context_))) {
             usbDsEndpoint_Cancel(endpoint);
+            failed_ = true;
             return false;
         }
         if (R_VALUE(rc) != KERNELRESULT(TimedOut)) {
@@ -197,9 +199,9 @@ bool UsbBulk::write(const void* data, size_t size) {
     return transfer(in_, size, transferTimeout);
 }
 
-bool UsbBulk::waitForDesktop(bool (*cancel)(void*), void* context) {
+bool UsbBulk::waitForDesktop() {
     constexpr char greeting[] = "NXU1";
-    if (!transfer(out_, sizeof greeting - 1, UINT64_MAX, cancel, context)) return false;
+    if (!transfer(out_, sizeof greeting - 1, UINT64_MAX)) return false;
     if (std::memcmp(buffer_, greeting, sizeof greeting - 1) != 0) {
         return fail("USB received an unexpected desktop greeting");
     }

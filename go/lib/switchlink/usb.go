@@ -138,15 +138,18 @@ func (s *Session) useUSBDevice(ctx context.Context, device *gousb.Device, handle
 	}
 	s.setUSBIssue("")
 	err = serveUSBCable(ctx, usbCable{read: in.ReadContext, write: out.WriteContext}, handler, s.pairCode)
-	if ctx.Err() == nil {
-		s.usbDisconnected(err)
-	}
+	s.usbDisconnected(err)
 }
 
 func (s *Session) usbDisconnected(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || (s.peer == "" && !s.job.Active()) {
+	if s.closed {
+		// Do not reopen the device after an intentional disconnect.
+		s.usbCancel()
+		return
+	}
+	if s.peer == "" && !s.job.Active() {
 		return
 	}
 	s.note(fmt.Sprintf("USB connection ended (%v)", err))

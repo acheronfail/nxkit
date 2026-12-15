@@ -11,7 +11,7 @@ public:
     ~CurlHttpClient() override;
     CurlHttpClient(const CurlHttpClient&) = delete;
     CurlHttpClient& operator=(const CurlHttpClient&) = delete;
-    bool available() const override { return easy_ != nullptr; }
+    bool available() const override { return easy_ != nullptr && !gone_; }
     size_t sequentialReadSize() const override { return 4 * 1024 * 1024; }
     std::unique_ptr<nxkit::SessionClient> backgroundClient(std::atomic<bool>& stop) override;
     std::unique_ptr<HttpClient> prefetchClient(std::atomic<bool>& stop) override;

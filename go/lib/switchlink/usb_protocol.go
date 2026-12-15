@@ -86,6 +86,9 @@ func serveUSBCable(ctx context.Context, cable usbCable, handler http.Handler, pa
 		if err := writeUSBReply(ctx, cable, &reply); err != nil {
 			return err
 		}
+		if reply.header.Get("Connection") == "close" {
+			return nil
+		}
 	}
 }
 

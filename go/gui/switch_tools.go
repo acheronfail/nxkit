@@ -45,6 +45,10 @@ func (t *switchTools) update() {
 	t.snapshot = switchlink.Snapshot{}
 	if t.session != nil {
 		t.snapshot = t.session.Snapshot()
+		if t.snapshot.Closed {
+			t.close()
+			t.snapshot = switchlink.Snapshot{}
+		}
 	}
 	for _, render := range t.render {
 		render(t.snapshot)

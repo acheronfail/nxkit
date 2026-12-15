@@ -36,7 +36,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.20";
+constexpr const char* companionVersion = "1.21";
 constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
@@ -306,7 +306,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1&sdfiles=1";
+        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1&sdfiles=1&disconnect=1";
 }
 
 struct Status {
@@ -1016,10 +1016,13 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
         refreshBattery();
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & HidNpadButton_B) {
+            http.beginDisconnect();
+            std::string response;
             if (!pendingResultUrl.empty()) {
-                std::string response;
                 sendStatus(http, pendingResultUrl, pendingResult, response);
             }
+            long code = 0;
+            http.post(base + "/disconnect", {}, form, nullptr, response, code);
             break;
         }
 
@@ -1062,6 +1065,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
             char buffer[512];
             HttpResponse response;
             if (!http.get(base + "/poll", nullptr, buffer, sizeof buffer, response)) {
+                if (http.ended()) break;
                 if (!interrupted)
                     draw("Connection interrupted", "Waiting for NXKit to respond.", "B  Disconnect", Tone::Warning);
                 interrupted = true;
@@ -1248,8 +1252,8 @@ bool pairAndRun(SessionClient& client, const std::string& url, const std::string
         return false;
     }
     runSession(client, origin + "/v1/session/" + token, pad, nroPath);
-    notice = client.available() ? "Session ended. Choose a connection to start again." :
-                                  "Connection interrupted. Choose a connection to try again.";
+    notice = client.ended() || client.available() ? "Session ended. Choose a connection to start again." :
+                                                   "Connection interrupted. Choose a connection to try again.";
     return true;
 }
 
@@ -1298,7 +1302,7 @@ std::string usbDiagnostic(Result rc, UsbState state, UsbState& furthest) {
 }
 
 void connectUSB(PadState& pad, const std::string& nroPath, std::string& notice) {
-    nxkit::UsbBulk cable;
+    nxkit::UsbBulk cable(usbCanceled, &pad);
     const auto rc = cable.init();
     if (R_FAILED(rc)) {
         char message[80];
@@ -1327,7 +1331,7 @@ void connectUSB(PadState& pad, const std::string& nroPath, std::string& notice) 
         if (usbCanceled(&pad)) return;
         svcSleepThread(50000000);
     }
-    if (!cable.waitForDesktop(usbCanceled, &pad)) {
+    if (!cable.waitForDesktop()) {
         notice = cable.error();
         return;
     }

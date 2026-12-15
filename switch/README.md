@@ -31,6 +31,11 @@ Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
   last successful Wi-Fi connection. If the desktop address changes, edit the
   address or press **A** to discover it again.
 
+With Companion 1.21 and an updated desktop app, press **B** while idle on
+the Switch or choose **Disconnect** on the computer to end the session on
+both devices. Over USB and Wi-Fi, the Switch normally checks for a desktop
+disconnect every half second. During a transfer, **B** still requests cancellation.
+
 Use **Browse installed titles** to view each title's HOME Menu icon and see its
 base software, updates, and DLC. With Companion 1.9 or later, select a title and
 choose **Delete title** to remove all of its installed software, updates, and DLC.

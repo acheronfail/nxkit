@@ -59,6 +59,7 @@ bool UsbClient::get(const std::string& path, const RequestRange* range, void* da
     }
     metadata += '\n';
     if (range) metadata += range->validator;
+    cable_.setWaitMode(range ? UsbBulk::Wait::Transfer : UsbBulk::Wait::Idle);
     const bool ok = exchange(metadata, {}, data, capacity, response);
     if (ok && range && range->received) range->received->fetch_add(response.length, std::memory_order_relaxed);
     return ok && (!range || !rangeCanceled());
@@ -73,6 +74,10 @@ bool UsbClient::post(const std::string& path, std::string_view body, const char*
 
     char payload[512];
     HttpResponse response{};
+    // Storage and catalog reports can also be the first request after a disconnect.
+    const bool job = path.find("/jobs/") != std::string::npos;
+    cable_.setWaitMode(disconnecting_ ? UsbBulk::Wait::Disconnect :
+                       job ? UsbBulk::Wait::Transfer : UsbBulk::Wait::Idle);
     const bool ok = exchange(metadata, body, payload, sizeof payload, response);
     reply.assign(payload, response.length);
     status = response.status;
@@ -118,7 +123,8 @@ bool UsbClient::exchange(std::string_view metadata, std::string_view body, void*
         pos += size;
     }
     if (fits) response.length = bodySize;
-    return fits;
+    gone_ = response.status == 410;
+    return fits && !gone_;
 }
 
 }

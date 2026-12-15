@@ -10,30 +10,36 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/gousb"
 	"github.com/stretchr/testify/require"
 )
 
-func TestUSBCompanionSharesCatalogAndInstallSession(t *testing.T) {
+func testUSBCable(t *testing.T) (*Session, net.Conn, func(string, string) (string, []byte), <-chan error) {
+	t.Helper()
 	session, mux, err := newSession()
 	require.NoError(t, err)
-	defer session.Close()
+	t.Cleanup(session.Close)
 
 	host, companion := net.Pipe()
-	defer host.Close()
-	defer companion.Close()
+	t.Cleanup(func() { host.Close() })
+	t.Cleanup(func() { companion.Close() })
 	require.NoError(t, companion.SetDeadline(time.Now().Add(6*time.Second)))
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
+	session.usbCancel = cancel
+	context.AfterFunc(ctx, func() { host.Close() })
 	result := make(chan error, 1)
 	go func() {
 		cable := usbCable{
 			read:  func(_ context.Context, data []byte) (int, error) { return host.Read(data) },
 			write: func(_ context.Context, data []byte) (int, error) { return host.Write(data) },
 		}
-		result <- serveUSBCable(ctx, cable, mux, session.pairCode)
+		err := serveUSBCable(ctx, cable, mux, session.pairCode)
+		session.usbDisconnected(err)
+		result <- err
 	}()
 
 	greeting := make([]byte, len(usbGreeting))
@@ -72,6 +78,63 @@ func TestUSBCompanionSharesCatalogAndInstallSession(t *testing.T) {
 		require.NoError(t, err)
 		return string(meta), payload
 	}
+	return session, companion, exchange, result
+}
+
+func TestUSBDisconnect(t *testing.T) {
+	for _, test := range []struct {
+		name, request, reply string
+		desktop              bool
+	}{
+		{"companion", "POST %s/disconnect\n\n", "204\n\n", false},
+		{"desktop before poll", "GET %s/poll\n\n", "410\n\n", true},
+		{"desktop before storage", "POST %s/storage\n\n", "410\n\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session, _, exchange, result := testUSBCable(t)
+			reply, token := exchange("POST /pair\napplication/x-www-form-urlencoded\n", "protocol=1&disconnect=1")
+			require.Equal(t, "200\n\n", reply)
+			base := "/v1/session/" + string(token)
+			exchange("GET "+base+"/poll\n\n", "")
+			reply, _ = exchange("POST /v1/session/wrong/disconnect\n\n", "")
+			require.Equal(t, "404\n\n", reply)
+			require.True(t, session.Snapshot().Connected)
+			if test.desktop {
+				session.Close()
+				require.False(t, session.Snapshot().Connected)
+			}
+			reply, body := exchange(fmt.Sprintf(test.request, base), "")
+			require.Equal(t, test.reply, reply)
+			require.Empty(t, body)
+			select {
+			case err := <-result:
+				require.NoError(t, err)
+			case <-time.After(time.Second):
+				t.Fatal("desktop kept waiting for another USB request")
+			}
+			snapshot := session.Snapshot()
+			require.True(t, snapshot.Closed)
+			require.False(t, snapshot.Paired)
+			require.False(t, snapshot.Connected)
+		})
+	}
+}
+
+func TestUSBCloseWithoutAnotherPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		session := &Session{peer: "127.0.0.1", usbCancel: cancel}
+		start := time.Now()
+		session.Close()
+		require.NoError(t, ctx.Err(), "leave the cable open for the final reply")
+		<-ctx.Done()
+		require.Equal(t, disconnectGrace, time.Since(start))
+	})
+}
+
+func TestUSBCompanionSharesCatalogAndInstallSession(t *testing.T) {
+	session, companion, exchange, result := testUSBCable(t)
 	const form = "\napplication/x-www-form-urlencoded\n"
 	reply, token := exchange("POST /pair"+form, "protocol=1&version=1.2&firmware=21.0.0")
 	require.Equal(t, "200\n\n", reply)
@@ -121,8 +184,9 @@ func TestUSBCompanionSharesCatalogAndInstallSession(t *testing.T) {
 	require.Equal(t, "200\n\n", reply)
 	_, _ = exchange("POST "+base+"/jobs/2/status"+form, "state=running&phase=write-nca")
 	require.NoError(t, companion.Close())
-	session.usbDisconnected(<-result)
+	require.Error(t, <-result)
 	snapshot := session.Snapshot()
+	require.False(t, snapshot.Closed, "an unexpected cable drop should allow reconnection")
 	require.False(t, snapshot.Connected)
 	require.False(t, snapshot.Paired)
 	require.Empty(t, snapshot.Titles)

@@ -9,7 +9,7 @@ class UsbClient : public SessionClient {
 public:
     explicit UsbClient(UsbBulk& cable) : cable_(cable) {}
 
-    bool available() const override { return cable_.available() && !failed_; }
+    bool available() const override { return cable_.available() && !failed_ && !gone_; }
     bool get(const std::string& path, const dbi::http::RequestRange* range, void* data,
              size_t capacity, dbi::http::HttpResponse& response) override;
     bool post(const std::string& path, std::string_view body, const char* contentType,

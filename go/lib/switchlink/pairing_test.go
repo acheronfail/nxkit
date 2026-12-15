@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +47,8 @@ func TestWiFiPairingRemembersDesktopAcrossSessions(t *testing.T) {
 	require.Equal(t, 200, pair.Code)
 	require.Equal(t, first.token+"\n"+stored.Secret, pair.Body.String())
 	require.Equal(t, "catalog 1", request(mux, "GET", "/v1/session/"+first.token+"/poll", "").Body.String())
+	first.Close()
+	require.Equal(t, 404, request(mux, "GET", "/v1/session/"+first.token+"/poll", "").Code, "legacy poll")
 
 	second, mux := newWiFi(strings.Repeat("b", 32))
 	wrong := fmt.Sprintf("protocol=1&proof=%s", pairingMAC(stored.Secret, "NXKit Wi-Fi client "+first.pairNonce))
@@ -59,4 +63,41 @@ func TestWiFiPairingRemembersDesktopAcrossSessions(t *testing.T) {
 	require.Equal(t, second.token+"\n"+pairingMAC(stored.Secret, "NXKit Wi-Fi server "+second.pairNonce+" "+second.token),
 		pair.Body.String())
 	require.NotContains(t, pair.Body.String(), stored.Secret)
+}
+
+func TestWiFiDisconnect(t *testing.T) {
+	for _, side := range []string{"desktop", "companion"} {
+		t.Run(side, func(t *testing.T) {
+			s, mux, err := newSession()
+			require.NoError(t, err)
+			s.trust = &pairingIdentity{PIN: "1234"}
+			server := httptest.NewUnstartedServer(mux)
+			s.server = server.Config
+			server.Start()
+			defer server.Close()
+			defer s.Close()
+			client := server.Client()
+			client.Timeout = time.Second
+			pair, err := client.PostForm(server.URL+"/v1/wifi/pair", url.Values{
+				"protocol": {"1"}, "pin": {"1234"}, "disconnect": {"1"},
+			})
+			require.NoError(t, err)
+			pair.Body.Close()
+			require.Equal(t, http.StatusOK, pair.StatusCode)
+			base := server.URL + "/v1/session/" + s.token
+			if side == "desktop" {
+				s.Close()
+				reply, err := client.Get(base + "/poll")
+				require.NoError(t, err)
+				reply.Body.Close()
+				require.Equal(t, http.StatusGone, reply.StatusCode)
+			} else {
+				reply, err := client.PostForm(base+"/disconnect", nil)
+				require.NoError(t, err)
+				reply.Body.Close()
+				require.Equal(t, http.StatusNoContent, reply.StatusCode)
+			}
+			require.True(t, s.Snapshot().Closed)
+		})
+	}
 }

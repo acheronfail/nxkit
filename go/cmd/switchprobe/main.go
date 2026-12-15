@@ -71,6 +71,10 @@ func run(start func() (*switchlink.Session, error)) error {
 			return nil
 		case <-ticker.C:
 			snapshot := session.Snapshot()
+			if snapshot.Closed {
+				fmt.Fprintln(os.Stderr, "Switch disconnected")
+				return nil
+			}
 			if snapshot.Connected != connected {
 				connected = snapshot.Connected
 				if connected {

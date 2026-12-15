@@ -1,4 +1,4 @@
-// Package switchlink runs the LAN session shared by NXKit's Switch tools.
+// Package switchlink runs the USB and LAN sessions shared by NXKit's Switch tools.
 package switchlink
 
 import (
@@ -25,6 +25,9 @@ const (
 	onlineFor    = 15 * time.Second
 	maxCatalog   = 8 << 20
 	maxEventBody = 4096
+
+	// Allow several 500 ms polls without blocking the desktop UI.
+	disconnectGrace = 2 * time.Second
 )
 
 type Device struct {
@@ -77,6 +80,7 @@ type Snapshot struct {
 	Address         string
 	PairCode        string
 	DiscoveryName   string
+	Closed          bool
 	Paired          bool
 	Connected       bool
 	Device          Device
@@ -109,6 +113,7 @@ type Session struct {
 
 	mu             sync.Mutex
 	closed         bool
+	canDisconnect  bool
 	peer           string
 	lastSeen       time.Time
 	device         Device
@@ -213,6 +218,7 @@ func newSession() (*Session, *http.ServeMux, error) {
 	mux.HandleFunc("GET /v1/identity", s.wifiIdentity)
 	mux.HandleFunc("POST /v1/wifi/pair", s.wifiPair)
 	mux.HandleFunc("GET /v1/session/{token}/poll", s.withPeer(s.poll))
+	mux.HandleFunc("POST /v1/session/{token}/disconnect", s.withPeer(s.disconnect))
 	mux.HandleFunc("POST /v1/session/{token}/catalog/{revision}", s.withPeer(s.catalog))
 	mux.HandleFunc("POST /v1/session/{token}/artwork/{revision}/{title}", s.withPeer(s.reportArtwork))
 	mux.HandleFunc("POST /v1/session/{token}/jobs/{id}/status", s.withPeer(s.status))
@@ -228,11 +234,13 @@ func newSession() (*Session, *http.ServeMux, error) {
 }
 
 func (s *Session) Close() {
-	if s.usbCancel != nil {
-		s.usbCancel()
-	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	s.closed = true
+	paired := s.peer != ""
 	s.closeDiscovery()
 	s.closeJobFiles()
 	if s.inspectPkg != nil {
@@ -240,8 +248,36 @@ func (s *Session) Close() {
 		s.inspectPkg = nil
 	}
 	s.mu.Unlock()
+	// The Switch initiates every exchange, including over USB. Keep the
+	// transport alive briefly to deliver a final response to its next request.
+	if paired && (s.usbCancel != nil || s.server != nil) {
+		time.AfterFunc(disconnectGrace, s.stopTransport)
+	} else {
+		s.stopTransport()
+	}
+}
+
+func (s *Session) stopTransport() {
+	if s.usbCancel != nil {
+		s.usbCancel()
+	}
 	if s.server != nil {
 		s.server.Close()
+	}
+}
+
+func (s *Session) disconnect(w http.ResponseWriter, _ *http.Request) {
+	s.Close()
+	s.endExchange(w, http.StatusNoContent)
+}
+
+func (s *Session) endExchange(w http.ResponseWriter, status int) {
+	// USB releases the interface after writing this reply. HTTP Shutdown
+	// stops accepting connections but lets the current handler finish.
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(status)
+	if s.server != nil {
+		go s.server.Shutdown(context.Background())
 	}
 }
 
@@ -269,7 +305,8 @@ func (s *Session) Snapshot() Snapshot {
 	defer s.mu.Unlock()
 	return Snapshot{
 		Transport: s.transport, USBIssue: s.usbIssue,
-		Address: s.address, PairCode: s.pairCode, DiscoveryName: s.discoveryName, Paired: s.peer != "", Connected: s.connected(), Device: s.device,
+		Address: s.address, PairCode: s.pairCode, DiscoveryName: s.discoveryName, Closed: s.closed,
+		Paired: !s.closed && s.peer != "", Connected: s.connected(), Device: s.device,
 		Titles: s.titles, CatalogRevision: s.catalogResult, CatalogPending: s.catalogRequest > s.catalogResult,
 		CatalogWarning: s.catalogWarning, Job: s.job, Diagnostics: strings.Join(s.events, "\n"),
 		ArtworkRevision: s.artwork.revision,
@@ -383,6 +420,7 @@ func (s *Session) pair(w http.ResponseWriter, r *http.Request) {
 
 func (s *Session) attachPeer(r *http.Request) {
 	s.peer = peerIP(r)
+	s.canDisconnect = r.PostFormValue("disconnect") == "1"
 	s.device = Device{
 		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
@@ -402,17 +440,23 @@ func (s *Session) attachPeer(r *http.Request) {
 func (s *Session) withPeer(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		valid := !s.closed && s.peer != "" && peerIP(r) == s.peer && sameSecret(r.PathValue("token"), s.token)
-		if valid {
+		valid := s.peer != "" && peerIP(r) == s.peer && sameSecret(r.PathValue("token"), s.token)
+		closed, canDisconnect := s.closed, s.canDisconnect
+		if valid && !closed {
 			s.closeDiscovery()
 			s.lastSeen = time.Now()
 		}
 		s.mu.Unlock()
-		if !valid {
+		// Older companions already leave the session on a 404 from /poll.
+		if !valid || (closed && !canDisconnect) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if closed {
+			s.endExchange(w, http.StatusGone)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		next(w, r)
 	}
@@ -422,6 +466,8 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.closed:
+		w.WriteHeader(http.StatusNotFound)
 	case s.job.State == "queued":
 		s.job.dispatched = true
 		switch s.job.Action {

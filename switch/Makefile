@@ -3,7 +3,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE := NXKit Companion
 APP_AUTHOR := NXKit contributors
-APP_VERSION := 1.20
+APP_VERSION := 1.21
 TARGET := nxkit-companion
 BUILD := build
 SOURCES := source source/open-dbi/install source/open-dbi/http source/open-dbi/crypto

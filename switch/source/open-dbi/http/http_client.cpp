@@ -123,7 +123,7 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
                              const char* contentType, const char* customHeader, void* data,
                              size_t capacity, HttpResponse& response) {
     response = {};
-    if (!easy_ || (!data && capacity) || (stop_ && stop_->load(std::memory_order_relaxed))) return false;
+    if (!available() || (!data && capacity) || (stop_ && stop_->load(std::memory_order_relaxed))) return false;
     CURL* easy = easy_;
     curl_easy_reset(easy);
 
@@ -142,7 +142,7 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
         curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, timeout_) ||
         curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L) ||
         curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, timeout_) ||
-        curl_easy_setopt(easy, CURLOPT_TIMEOUT, range ? 20L : 10L) ||
+        curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, disconnecting_ ? 250L : (range ? 20000L : 10000L)) ||
         curl_easy_setopt(easy, CURLOPT_HTTP_CONTENT_DECODING, 0L) ||
         curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "identity") ||
         curl_easy_setopt(easy, CURLOPT_USERAGENT, "NXKit Companion"))
@@ -201,7 +201,8 @@ bool CurlHttpClient::request(const std::string& url, const RequestRange* range, 
         curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response.status) == CURLE_OK;
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, static_cast<curl_slist*>(nullptr));
     curl_slist_free_all(headers);
-    return ok && !transfer.encoded;
+    gone_ = response.status == 410;
+    return ok && !transfer.encoded && !gone_;
 }
 
 } // namespace dbi::http

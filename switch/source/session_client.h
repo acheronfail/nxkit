@@ -11,12 +11,19 @@ public:
     virtual bool available() const = 0;
     virtual std::unique_ptr<SessionClient> backgroundClient(std::atomic<bool>&) { return {}; }
 
+    // Keep the final status and disconnect requests best-effort when B is pressed.
+    void beginDisconnect() { disconnecting_ = true; }
+    bool ended() const { return disconnecting_ || gone_; }
+
     void cancelRangesWhen(bool (*check)(void*), void* context) {
         cancel_ = check;
         cancelContext_ = context;
     }
 
 protected:
+    bool disconnecting_ = false;
+    bool gone_ = false;
+
     bool rangeCanceled() const {
         return cancel_ && cancel_(cancelContext_);
     }
