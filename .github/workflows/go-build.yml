@@ -219,7 +219,7 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: go
         env:
-          NXKIT_TEST_WINDOWS_EXE: dist/nxkit-windows-amd64.exe
+          NXKIT_TEST_WINDOWS_EXE: ${{ github.workspace }}/go/dist/nxkit-windows-amd64.exe
         run: go test -count=1 -run '^TestWindowsPackage$' ./lib/updater
 
       - name: Prepare macOS signing plan
