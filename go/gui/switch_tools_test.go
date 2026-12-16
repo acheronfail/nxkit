@@ -3,6 +3,7 @@ package gui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -465,4 +466,42 @@ func TestSaveBackupPreviewAndTitlePickerShowWhatWillBeExported(t *testing.T) {
 	render()
 	requireTabLabel(t, pane.region, "2 saves across 1 title · 2 users")
 	require.False(t, findVisibleButtonByText(t, pane.region, "Export title…").Disabled())
+}
+
+func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux udev instructions")
+	}
+	app := test.NewTempApp(t)
+	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	window := test.NewTempWindow(t, container.NewVScroll(browse.region))
+	window.Resize(fyne.NewSize(640, 540))
+	previous := mainWindow
+	mainWindow = window
+	t.Cleanup(func() { mainWindow = previous })
+	render := func(s switchlink.Snapshot) {
+		for _, update := range tools.render {
+			update(s)
+		}
+	}
+	overlays := window.Canvas().Overlays()
+	waiting := switchlink.Snapshot{Transport: "USB", USBIssue: "Other USB error"}
+	render(waiting)
+	require.Nil(t, overlays.Top())
+	denied := switchlink.Snapshot{Transport: "USB", USBIssue: "Access denied", USBAccessDenied: true}
+	render(denied)
+	popup := overlays.Top().(*widget.PopUp)
+	test.Tap(findButtonByText(t, popup.Content, "Copy commands"))
+	require.Equal(t, usbAccessCommands, app.Clipboard().Content())
+	test.Tap(findButtonByText(t, popup.Content, "Close"))
+	render(denied)
+	render(waiting)
+	render(denied)
+	require.Nil(t, overlays.Top())
+	test.Tap(findVisibleButtonByText(t, browse.region, "USB permissions…"))
+	require.NotNil(t, overlays.Top())
+	test.Tap(findButtonByText(t, overlays.Top().(*widget.PopUp).Content, "Close"))
+	render(switchlink.Snapshot{})
+	render(denied)
+	require.NotNil(t, overlays.Top())
 }

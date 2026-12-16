@@ -77,6 +77,7 @@ func (j Job) Active() bool { return j.State == "queued" || j.State == "running" 
 type Snapshot struct {
 	Transport       string
 	USBIssue        string
+	USBAccessDenied bool
 	Address         string
 	PairCode        string
 	DiscoveryName   string
@@ -107,9 +108,10 @@ type Session struct {
 	trust     *pairingIdentity
 	pairNonce string
 
-	discovery     *mdnsResponder
-	discoveryName string
-	usbIssue      string
+	discovery       *mdnsResponder
+	discoveryName   string
+	usbIssue        string
+	usbAccessDenied bool
 
 	mu             sync.Mutex
 	closed         bool
@@ -304,7 +306,7 @@ func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Snapshot{
-		Transport: s.transport, USBIssue: s.usbIssue,
+		Transport: s.transport, USBIssue: s.usbIssue, USBAccessDenied: s.usbAccessDenied,
 		Address: s.address, PairCode: s.pairCode, DiscoveryName: s.discoveryName, Closed: s.closed,
 		Paired: !s.closed && s.peer != "", Connected: s.connected(), Device: s.device,
 		Titles: s.titles, CatalogRevision: s.catalogResult, CatalogPending: s.catalogRequest > s.catalogResult,

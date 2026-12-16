@@ -2,6 +2,7 @@ package switchlink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -68,10 +69,11 @@ func (s *Session) watchUSB(ctx context.Context, usb *gousb.Context, handler http
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		foundSwitch := false
+		foundSwitch, foundCompanion := false, false
 		devices, err := usb.OpenDevices(func(desc *gousb.DeviceDesc) bool {
 			foundSwitch = foundSwitch || (desc.Vendor == companionVID && desc.Product == companionPID)
 			_, setting := companionInterface(desc)
+			foundCompanion = foundCompanion || setting != nil
 			return setting != nil
 		})
 		switch {
@@ -81,7 +83,8 @@ func (s *Session) watchUSB(ctx context.Context, usb *gousb.Context, handler http
 			device := devices[0]
 			s.useUSBDevice(ctx, device, handler)
 		case err != nil:
-			s.setUSBIssue(fmt.Sprintf("Could not open the Switch over USB (%v)", err))
+			s.setUSBStatus(fmt.Sprintf("Could not open the Switch over USB (%v)", err),
+				foundCompanion && errors.Is(err, gousb.ErrorAccess))
 		case foundSwitch:
 			s.setUSBIssue("A Switch USB device was found. Open NXKit Companion and press Y to expose its USB interface.")
 		default:
@@ -99,9 +102,14 @@ func (s *Session) watchUSB(ctx context.Context, usb *gousb.Context, handler http
 }
 
 func (s *Session) setUSBIssue(message string) {
+	s.setUSBStatus(message, false)
+}
+
+func (s *Session) setUSBStatus(message string, accessDenied bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed && s.usbIssue != message {
+	if !s.closed && (s.usbIssue != message || s.usbAccessDenied != accessDenied) {
+		s.usbAccessDenied = accessDenied
 		s.usbIssue = message
 		if message != "" {
 			s.note(message)

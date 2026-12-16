@@ -103,8 +103,20 @@ a data connection in Horizon, as [reported for Atmosphère's USB File Transfer](
 
 On Windows, if libusb cannot open the device, use [Zadig](https://zadig.akeo.ie/)
 to select WinUSB for the **NXKit Companion** interface while USB mode is active.
-On Linux, the user running NXKit needs access to the companion's
-`057e:3000` USB device.
+
+On Linux, `libusb: bad access [code -3]` means NXKit lacks permission to open
+the companion's USB device. On desktops with systemd-logind, run these commands
+once to grant the active local user access to `057e:3000`:
+
+```sh
+sudo tee /etc/udev/rules.d/70-nxkit-companion.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="057e", ATTR{idProduct}=="3000", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+```
+
+Unplug and reconnect the Switch with USB mode active in NXKit Companion.
+Leave the desktop USB session open. NXKit retries automatically.
 
 The desktop serves only the package selected for the current job. The companion
 requests byte ranges and processes them directly into Horizon content storage.

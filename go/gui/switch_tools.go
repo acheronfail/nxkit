@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -32,13 +33,49 @@ type switchTools struct {
 	connectMode   string
 	pairAddress   string
 	connectionErr string
+	usbHelpShown  bool
 }
 
 func newSwitchTools(deps toolsTabDependencies) (*switchTools, *fileToolPane, *fileToolPane, *fileToolPane) {
 	tools := &switchTools{connectMode: "USB"}
 	browse, install, sdCard := tools.browsePane(deps), tools.installPane(deps), tools.sdCardPane(deps)
+	if runtime.GOOS == "linux" {
+		tools.render = append(tools.render, tools.checkUSBAccess)
+	}
 	tools.update()
 	return tools, browse, install, sdCard
+}
+
+const usbAccessCommands = `sudo tee /etc/udev/rules.d/70-nxkit-companion.rules >/dev/null <<'EOF'
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="057e", ATTR{idProduct}=="3000", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules`
+
+func (t *switchTools) checkUSBAccess(s switchlink.Snapshot) {
+	if s.Transport != "USB" {
+		t.usbHelpShown = false
+	} else if s.USBAccessDenied && !t.usbHelpShown {
+		t.usbHelpShown = true
+		showUSBAccessHelp()
+	}
+}
+
+func showUSBAccessHelp() {
+	commands := widget.NewLabel(usbAccessCommands)
+	commands.TextStyle.Monospace = true
+	commands.Wrapping = fyne.TextWrapBreak
+	copyCommands := widget.NewButtonWithIcon("Copy commands", theme.ContentCopyIcon(), func() {
+		fyne.CurrentApp().Clipboard().SetContent(usbAccessCommands)
+	})
+	body := container.NewVBox(
+		toolText("Linux denied access to the Switch (057e:3000). On desktops with systemd-logind, run these commands once in a terminal to grant the active local user USB access."),
+		commands, copyCommands,
+		toolText("Unplug and reconnect the Switch with USB mode active in NXKit Companion. NXKit retries automatically."),
+	)
+	help := dialog.NewCustom("USB permission denied", "Close", container.NewVScroll(body), mainWindow)
+	size := mainWindow.Canvas().Size()
+	help.Resize(fyne.NewSize(min(600, size.Width-12), min(440, size.Height-12)))
+	help.Show()
 }
 
 func (t *switchTools) update() {
@@ -161,6 +198,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane, 
 			app.Clipboard().SetContent(t.snapshot.Address)
 		}
 	})
+	usbHelp := widget.NewButton("USB permissions…", showUSBAccessHelp)
 	copyDiagnostics := widget.NewButton("Copy diagnostics", func() {
 		if app := fyne.CurrentApp(); app != nil {
 			app.Clipboard().SetContent(t.snapshot.Diagnostics)
@@ -196,6 +234,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane, 
 		setToolVisible(thisCode, s.Transport == "Wi-Fi" && !s.Paired)
 		setToolVisible(stop, active)
 		setToolEnabled(stop, !s.Connected || !s.Job.Active())
+		setToolVisible(usbHelp, runtime.GOOS == "linux" && s.USBAccessDenied)
 		setToolVisible(copyDiagnostics, s.Diagnostics != "")
 		setToolVisible(controls, slices.ContainsFunc(controls.Objects, func(action fyne.CanvasObject) bool { return action.Visible() }))
 		setLabel(pairing, s.Address)
@@ -220,7 +259,11 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane, 
 			} else {
 				importance = widget.WarningImportance
 			}
-			setLabel(instructions, "Connect a USB data cable and press Y in NXKit Companion.")
+			if runtime.GOOS == "linux" && s.USBAccessDenied {
+				setLabel(instructions, "Check Linux USB permissions. NXKit will keep trying to connect.")
+			} else {
+				setLabel(instructions, "Connect a USB data cable and press Y in NXKit Companion.")
+			}
 		case s.Paired:
 			message = "Waiting for the Switch to respond"
 			importance = widget.WarningImportance
@@ -257,7 +300,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane, 
 	}
 	t.render = append(t.render, render)
 	render(t.snapshot)
-	return switchControlPanel(header, status, instructions,
+	return switchControlPanel(header, status, instructions, usbHelp,
 		connectionOptions, thisCode, thisAddress, controls)
 }
 
