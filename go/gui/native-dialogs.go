@@ -14,7 +14,7 @@ type nativeFileFilter struct {
 }
 
 func chooseNativeFile(title string, filters []nativeFileFilter, onChosen func(string)) {
-	go func() {
+	runTask(func() {
 		path, ok, err := nativeOpenFile(title, filters)
 		fyne.Do(func() {
 			if err != nil {
@@ -25,11 +25,11 @@ func chooseNativeFile(title string, filters []nativeFileFilter, onChosen func(st
 				onChosen(path)
 			}
 		})
-	}()
+	})
 }
 
 func chooseNativeDirectory(title string, onChosen func(string)) {
-	go func() {
+	runTask(func() {
 		path, ok, err := nativeOpenDirectory(title)
 		fyne.Do(func() {
 			if err != nil {
@@ -40,11 +40,11 @@ func chooseNativeDirectory(title string, onChosen func(string)) {
 				onChosen(path)
 			}
 		})
-	}()
+	})
 }
 
 func saveNativeFile(title string, defaultName string, filters []nativeFileFilter, onChosen func(string)) {
-	go func() {
+	runTask(func() {
 		path, ok, err := nativeSaveFile(title, defaultName, filters)
 		fyne.Do(func() {
 			if err != nil {
@@ -55,7 +55,7 @@ func saveNativeFile(title string, defaultName string, filters []nativeFileFilter
 				onChosen(path)
 			}
 		})
-	}()
+	})
 }
 
 func nativeOpenFile(title string, filters []nativeFileFilter) (string, bool, error) {

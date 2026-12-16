@@ -196,6 +196,10 @@ jobs:
         working-directory: go
         run: go mod download
 
+      - name: Test native update and rollback
+        working-directory: go
+        run: go test ./lib/updater
+
       - name: Configure package version
         shell: bash
         run: |
@@ -208,7 +212,15 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: '1'
+          NXKIT_UPDATE_PUBLIC_KEY: ${{ vars.NXKIT_UPDATE_PUBLIC_KEY }}
         run: just package
+
+      - name: Verify Windows GUI subsystem
+        if: runner.os == 'Windows'
+        working-directory: go
+        env:
+          NXKIT_TEST_WINDOWS_EXE: dist/nxkit-windows-amd64.exe
+        run: go test -count=1 -run '^TestWindowsPackage$' ./lib/updater
 
       - name: Prepare macOS signing plan
         if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
@@ -243,6 +255,11 @@ jobs:
           notary-api-key: ${{ secrets.APPLE_NOTARY_API_KEY }}
           notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           notary-issuer-id: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+
+      - name: Verify the notarised update archive
+        if: steps.notarise.outcome == 'success'
+        working-directory: go
+        run: NXKIT_TEST_MAC_ZIP="$PWD/dist/NXKit.zip" go test -count=1 -run '^TestSignedAppBundle$' ./lib/updater
 
       - name: Bundle Windows runtime dependencies
         if: runner.os == 'Windows'
@@ -297,6 +314,15 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: go/go.sum
+
       - name: Download artifacts
         uses: actions/download-artifact@v7
         with:
@@ -323,6 +349,13 @@ jobs:
             cd release-artifacts/windows-amd64
             zip -r "../../release-assets/nxkit-${version}-windows-amd64.zip" .
           )
+
+      - name: Sign update manifest
+        working-directory: go
+        env:
+          NXKIT_UPDATE_PUBLIC_KEY: ${{ vars.NXKIT_UPDATE_PUBLIC_KEY }}
+          NXKIT_UPDATE_SIGNING_SEED: ${{ secrets.NXKIT_UPDATE_SIGNING_SEED }}
+        run: go run ./cmd/signrelease sign "${GITHUB_REF_NAME#v}" ../release-assets
 
       - name: Create GitHub release
         shell: bash

@@ -418,7 +418,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 			}
 			restoreToolFocus(run, stop)
 
-			go func() {
+			runTask(func() {
 				defer cancel()
 				var lastUpdate time.Time
 				result, err := tool.run(ctx, selectedInput, expectedOutput, asArchive, inPlace, keyset, func(done, total int64) {
@@ -493,7 +493,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 					}
 					restoreToolFocus(stop, next)
 				})
-			}()
+			})
 		}
 		if inPlace {
 			confirm := dialog.NewConfirm(tool.runText+" in place?", tool.inPlace+" Canceling can leave the original changed.", func(ok bool) {

@@ -107,7 +107,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		if pane.showFeedback != nil {
 			pane.showFeedback()
 		}
-		go func() {
+		runTask(func() {
 			defer cancel()
 			finish, err := work(ctx)
 			deps.updateUI(func() {
@@ -127,7 +127,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 				}
 				pane.refresh()
 			})
-		}()
+		})
 	}
 	pick := func(path string) {
 		if path == "" {

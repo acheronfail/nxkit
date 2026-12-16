@@ -45,6 +45,7 @@ type toolsTab struct {
 	content     fyne.CanvasObject
 	refreshKeys func()
 	close       func()
+	switchBusy  func() bool
 }
 
 type fileTool struct {
@@ -78,7 +79,7 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 			singleToolItem(browse), singleToolItem(install), singleToolItem(sdCard), singleToolItem(live.savesPane(deps)),
 		}},
 	)
-	return toolsTab{content: workspace, refreshKeys: func() {
+	return toolsTab{content: workspace, switchBusy: func() bool { return live.session != nil && live.session.Snapshot().Job.Active() }, refreshKeys: func() {
 		for _, pane := range convert.panes {
 			pane.refresh()
 		}

@@ -137,7 +137,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		updateControls()
 		updateStatus(pending, true)
 		content.Refresh()
-		go func() {
+		runTask(func() {
 			err := work()
 			deps.updateUI(func() {
 				operationRunning = false
@@ -151,7 +151,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 					done(err)
 				}
 			})
-		}()
+		})
 	}
 
 	var showStart, showPartitions, showFiles func()

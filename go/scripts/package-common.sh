@@ -28,5 +28,8 @@ nxkit_build_binary() {
   if [[ -f gui/nxkit-companion.nro ]]; then
     tags=(-tags=nxkit_companion)
   fi
+  if [[ -n "${NXKIT_UPDATE_PUBLIC_KEY:-}" ]]; then
+    NXKIT_GO_PACKAGE_LDFLAGS+=" -X github.com/acheronfail/nxkit/lib/updater.PublicKey=${NXKIT_UPDATE_PUBLIC_KEY}"
+  fi
   go build "${tags[@]}" -trimpath -ldflags "${NXKIT_GO_PACKAGE_LDFLAGS:?NXKIT_GO_PACKAGE_LDFLAGS must be set by the justfile}" -o "dist/${binary}" main.go
 }

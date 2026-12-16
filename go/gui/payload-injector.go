@@ -283,7 +283,6 @@ func (t *payloadInjectorTab) stopWatching() {
 	}
 	close(t.watchStop)
 	t.watchStop = nil
-	t.setConnectionStatus(payloadCheckingStatus, false)
 }
 
 func watchPayloadDirectory(stop <-chan struct{}, onChanged func()) {

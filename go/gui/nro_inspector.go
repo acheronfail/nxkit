@@ -136,7 +136,7 @@ func (v *nroInspector) run(message string, work func() func()) {
 	if v.pane.showFeedback != nil {
 		v.pane.showFeedback()
 	}
-	go func() {
+	runTask(func() {
 		finish := work()
 		v.deps.updateUI(func() {
 			v.busy = false
@@ -144,7 +144,7 @@ func (v *nroInspector) run(message string, work func() func()) {
 			finish()
 			v.refresh()
 		})
-	}()
+	})
 }
 
 func (v *nroInspector) pick(filename string) {

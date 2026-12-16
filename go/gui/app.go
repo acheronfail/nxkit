@@ -3,6 +3,7 @@ package gui
 import (
 	"fmt"
 
+	"github.com/acheronfail/nxkit/lib/updater"
 	"github.com/acheronfail/nxkit/resources"
 
 	"fyne.io/fyne/v2"
@@ -35,9 +36,13 @@ func StartGuiApp(options Options) {
 	mainWindow.SetIcon(resources.NXKitIcon)
 	mainWindow.Resize(fyne.NewSize(960, 720))
 
+	updates := &updateControls{preferences: preferences}
+	state.updates = updates
 	shortcutQuit := &desktop.CustomShortcut{KeyName: fyne.KeyQ, Modifier: fyne.KeyModifierControl}
 	mainWindow.Canvas().AddShortcut(shortcutQuit, func(shortcut fyne.Shortcut) {
-		nxkitApp.Quit()
+		if !updates.installing {
+			nxkitApp.Quit()
+		}
 	})
 
 	payloadInjector := newPayloadInjectorTab()
@@ -89,6 +94,7 @@ func StartGuiApp(options Options) {
 	tabs.OnUnselected = func(item *container.TabItem) {
 		if item == payloadInjectorItem {
 			payloadInjector.stopWatching()
+			payloadInjector.setConnectionStatus(payloadCheckingStatus, false)
 		}
 	}
 	nxkitApp.Lifecycle().SetOnStopped(func() {
@@ -111,7 +117,26 @@ func StartGuiApp(options Options) {
 	mainWindow.SetOnDropped(dispatchWindowDrop)
 	tabs.rememberSelection(preferences, onTabSelected)
 
-	mainWindow.ShowAndRun()
+	updates.busy = func() bool { return activeTasks.Load() != 0 || toolsView.switchBusy() }
+	nxkitApp.Lifecycle().SetOnStarted(func() {
+		if options.Updated || options.UpdateFailed {
+			updater.Started(options.Updated)
+		}
+		if options.UpdateFailed {
+			updateError(fmt.Errorf("NXKit couldn’t start the new version. Your previous version was restored."), updater.Releases+"/latest")
+		} else if !options.Updated {
+			updates.lookup(true)
+		}
+	})
+	mainWindow.Show()
+	if options.Updated && !updateWindowReady(mainWindow) {
+		// Exiting without acknowledgement tells the helper to roll back.
+		return
+	}
+	nxkitApp.Run()
+	if updates.apply != nil {
+		updates.apply()
+	}
 }
 
 func newScrollableTabItem(text string, content fyne.CanvasObject) *container.TabItem {

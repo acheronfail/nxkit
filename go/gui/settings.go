@@ -115,6 +115,9 @@ func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) f
 		feedback, locations,
 	))
 	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), keysPanel)
+	if state.updates != nil && updateEnabled() {
+		content.Add(state.updates.panel())
+	}
 	footer := container.NewHBox(layout.NewSpacer(), version)
 
 	return container.NewBorder(nil, footer, nil, nil, content)

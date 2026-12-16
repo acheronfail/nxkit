@@ -42,10 +42,10 @@ func defaultForwarderDependencies() forwarderTabDependencies {
 	return forwarderTabDependencies{
 		chooseFile: chooseNativeFile,
 		saveFile: func(title, name string, filters []nativeFileFilter, done func(string, error)) {
-			go func() {
+			runTask(func() {
 				path, _, err := nativeSaveFile(title, name, filters)
 				fyne.Do(func() { done(path, err) })
-			}()
+			})
 		},
 		build:    hacbrewpack.BuildForwarderNSP,
 		updateUI: fyne.Do,
@@ -328,7 +328,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 			updateStatus("Generating "+filepath.Base(outPath)+"…", true)
 			body.Refresh()
 			opt.OutPath = outPath
-			go func() {
+			runTask(func() {
 				path, cleanup, err := writeForwarderIcon(icon)
 				if err == nil {
 					defer cleanup()
@@ -345,7 +345,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 					showOutput.Show()
 					setStatus("Saved " + outPath)
 				})
-			}()
+			})
 		})
 	}
 

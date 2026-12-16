@@ -156,7 +156,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		setLabel(fileName, filepath.Base(path))
 		setRestoreFeedback("")
 		t.update()
-		go func() {
+		runTask(func() {
 			backup, err := switchlink.ReadSaveBackup(path)
 			deps.updateUI(func() {
 				if t.session != session {
@@ -178,7 +178,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 				}
 				t.update()
 			})
-		}()
+		})
 	}
 	chooseBackup := widget.NewButtonWithIcon("Choose backup…", theme.FileIcon(), func() {
 		session := t.session

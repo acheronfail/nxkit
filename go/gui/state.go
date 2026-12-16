@@ -17,7 +17,9 @@ import (
 )
 
 type Options struct {
-	RandomPSS bool
+	RandomPSS    bool
+	Updated      bool
+	UpdateFailed bool
 }
 
 const prodKeysPathPreference = "prodKeysPath"
@@ -30,6 +32,7 @@ type appState struct {
 	Keys                *keys.Keys
 	keysDetected        bool
 	preferences         fyne.Preferences
+	updates             *updateControls
 }
 
 var (
@@ -162,7 +165,7 @@ func runAsync(setLoading func(bool), work func() error, done func()) {
 	if setLoading != nil {
 		setLoading(true)
 	}
-	go func() {
+	runTask(func() {
 		err := work()
 		fyne.Do(func() {
 			if setLoading != nil {
@@ -176,7 +179,7 @@ func runAsync(setLoading func(bool), work func() error, done func()) {
 				done()
 			}
 		})
-	}()
+	})
 }
 
 func openPath(path string) error {
