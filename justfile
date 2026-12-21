@@ -111,6 +111,11 @@ companion:
     docker run --rm --platform linux/amd64 --network none --entrypoint make -v "$PWD/switch:/src" -w /src {{ nxkit_image }}
     cp switch/nxkit-companion.nro go/gui/nxkit-companion.nro
 
+test-companion:
+    mkdir -p switch/build
+    c++ -std=c++17 -Wall -Wextra -Iswitch/source switch/tests/rollback.cpp switch/source/open-dbi/install/meta_builder.cpp -o switch/build/test-rollback
+    switch/build/test-rollback
+
 go-assets: vendor-nro companion
 
 fetch-titles:

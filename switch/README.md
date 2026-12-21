@@ -15,6 +15,9 @@ requires libnx, Switch curl, zlib, and zstd.
 The NRO embeds `icon.jpg`, a 256 × 256 JPEG of the
 [desktop app icon](../go/resources/nxkit-icon-subtle-256.png) on a black background.
 
+Run `just test-companion` with a C++17 compiler to test firmware parsing and
+rollback failure handling on the desktop.
+
 ## Connect and use
 
 Put `nxkit-companion.nro` in the SD card's `switch` folder and open it from
@@ -41,6 +44,50 @@ base software, updates, and DLC. With Companion 1.9 or later, select a title and
 choose **Delete title** to remove all of its installed software, updates, and DLC.
 Save data is kept. NXKit refreshes the catalog after the Switch reports the result.
 
+### Remove only the latest game update
+
+With Companion 1.23 or later, close all games, open the companion from Album,
+and export a backup in **Save backups**. Older game versions may be unable to
+read newer saves.
+
+1. Open **Browse installed titles** and select the game.
+2. Check the version shown beside **Remove update…**. NXKit keeps the highest
+   remaining installed update, or the base game if there is no other update.
+   If you need an older patch that is missing, install your compatible package
+   in **Install titles** first, then refresh the list and check the versions.
+3. Choose **Remove update…** and confirm both versions. **Delete title…** is
+   a separate action that removes the whole game.
+
+NXKit checks both storage locations and verifies the remaining files. It updates
+the HOME Menu record, sets the required game version to the remaining version
+and refreshes the cached title information. Keep the console powered on.
+
+If the final launch check fails, choose **Restore update** to undo the removal
+or **Finish removal** to keep the older version. The game may still ask for an
+update. Pressing **B** on the Switch, losing the connection during the prompt,
+or waiting two minutes without choosing makes NXKit attempt to restore the update.
+Companion 1.22 always tries to restore on a failed check.
+
+NXKit retains the files until the check passes or you choose **Finish removal**.
+It only cleans up unreferenced files from that update. If a required record
+change fails, it attempts to restore the records and keeps the files. Saves,
+tickets and DLC are left in place.
+
+### Reset the required game version
+
+If the Switch still asks for a game update, select the game in **Browse installed
+titles** and choose **Reset required version…**. Check the version and confirm.
+Companion 1.23 matches the requirement to the highest installed game update,
+or to the base version if no update is installed. This action leaves all files
+and saves in place. It cannot reinstall an older update or change the game's
+system firmware requirement.
+
+Use **Copy diagnostics** during the same connection to recover a dismissed result.
+The session log includes the previous, requested and resulting versions when
+available, along with any launch check error.
+
+### Install titles
+
 In **Install titles**,
 choose an NSP, NSZ, XCI, XCZ, or the first part of a split package, select a
 destination, and start the install. Companion 1.8 reports free space on both
@@ -48,6 +95,19 @@ destinations. The preflight estimates space for missing content, including the
 reconstructed size of compressed files. NXKit disables a destination when that
 estimate exceeds its free space. The Switch checks the content required by the
 title metadata during installation.
+
+**Inspect package** shows the minimum Horizon version for readable games and
+updates. If a package requires newer firmware, **Install titles** shows both
+versions. Choose **Install anyway** to proceed or **Cancel** to stop. The game
+may still require a system update to launch.
+
+Companion 1.22 checks the package again before installing game content or
+importing tickets. If the desktop could not read encrypted metadata or the
+requirement differs from the one you confirmed, NXKit asks for confirmation
+at that point. Canceling removes provisional metadata files. With an older
+desktop, confirm on the Switch instead.
+
+### Save backups
 
 In **Save backups**, use Companion 1.14 or later and close any running game.
 **Export all** saves every title for all users and includes shared device saves.
@@ -64,6 +124,8 @@ backup. Restore replaces the affected saves and commits them one at a time. If a
 bulk restore stops early, NXKit reports how many saves were already restored.
 Install the game on the target Switch if NXKit needs to create a missing save.
 The tool handles account and shared game saves in the NXKit backup format.
+
+### SD card and companion updates
 
 In **SD Card**, Companion 1.20 or later lets you browse the SD card over USB or
 Wi-Fi. Start in `/switch`, select a folder to open it, or use **Up** to move to
@@ -95,6 +157,8 @@ Choose **Update companion** in the same tool to send the NXKit Companion NRO
 bundled with the desktop app over USB or Wi-Fi. The running app verifies the
 file before replacing its NRO. When the transfer completes, exit and reopen
 NXKit Companion from Homebrew Menu to use the update.
+
+### Connection troubleshooting
 
 If the companion stays at **Detached** with a USB-C to USB-C cable, try a
 data-capable USB-A to USB-C cable. Use a USB-A adapter or hub if the computer

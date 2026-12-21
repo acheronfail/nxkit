@@ -30,6 +30,11 @@ bool buildNcmMeta(const uint8_t* c, size_t len, const ContentId& metaNcaId, uint
 
     // Installed Patch metadata reserves the extended-data region described by
     // its extended header. The packaged region is not part of the NCM records.
+    out.requiredSystemVersion = 0;
+    if (out.type == 0x80 || out.type == 0x81) {
+        if (extSize < 12) return false;
+        out.requiredSystemVersion = rd32(c + extOff + 8);
+    }
     size_t patchExtra = 0;
     if (out.type == 0x81) {
         if (extSize < 0x18) return false;

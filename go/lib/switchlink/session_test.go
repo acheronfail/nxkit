@@ -157,3 +157,30 @@ func TestArchiveFolderRejectsMissingParts(t *testing.T) {
 	_, err := OpenPackage(path)
 	require.ErrorContains(t, err, "missing part 01")
 }
+
+func TestFirmwareApprovalIsScopedToInstallAndVersion(t *testing.T) {
+	s, request := catalogActionSession(t, "&firmware=23.5.0")
+	path := filepath.Join(t.TempDir(), "update.nsp")
+	require.NoError(t, os.WriteFile(path, []byte("test"), 0600))
+	reply := func(id int, version string) string {
+		return request("POST", fmt.Sprintf("/jobs/%d/status", id), "state=running&phase=firmware&item="+version).Body.String()
+	}
+	require.NoError(t, s.InstallWithFirmwareConfirmation(path, "sd", "23.6.0"))
+	request("GET", "/poll", "")
+	require.Equal(t, "firmware-approved", reply(1, "23.6.0"))
+	require.Empty(t, s.Snapshot().Job.PendingFirmware)
+	require.Equal(t, "wait", reply(1, "23.7.0"))
+	s.AnswerFirmwareWarning(1, "23.6.0", true)
+	require.Equal(t, "wait", reply(1, "23.7.0"))
+	s.AnswerFirmwareWarning(1, "23.7.0", true)
+	require.Equal(t, "firmware-approved", reply(1, "23.7.0"))
+	require.Equal(t, "continue", request("POST", "/jobs/1/status", "state=complete&phase=commit").Body.String())
+	require.NoError(t, s.Install(path, "nand"))
+	request("GET", "/poll", "")
+	require.Equal(t, "wait", reply(2, "23.7.0"))
+	s.AnswerFirmwareWarning(1, "23.7.0", true)
+	require.Equal(t, "23.7.0", s.Snapshot().Job.PendingFirmware)
+	s.AnswerFirmwareWarning(2, "23.7.0", false)
+	require.Equal(t, "cancel", reply(2, "23.7.0"))
+	require.Empty(t, s.Snapshot().Job.PendingFirmware)
+}

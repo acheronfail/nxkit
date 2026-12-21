@@ -90,3 +90,115 @@ func TestTitleDeletionRequiresCurrentCatalogAndRefreshesOnResult(t *testing.T) {
 	require.Empty(t, s.Snapshot().Titles)
 	require.Error(t, s.DeleteTitle(3, fixtureTitle))
 }
+
+func TestRollbackTargetsOnlyHighestUpdate(t *testing.T) {
+	const app = "010013c00e930000"
+	base := Content{app, 0, "Base", "Internal"}
+	latest := Content{"010013c00e930800", 851968, "Update", "SD card"}
+	previous := Content{latest.ID, 655360, "Update", "Internal"}
+	older := Content{latest.ID, 131072, "Update", "SD card"}
+	dlc := Content{"010013c00e931001", 1000000, "DLC", "Internal"}
+	title := Title{ID: app, Contents: []Content{older, base, latest, previous, dlc}}
+	plan, ok := title.RollbackPlan()
+	require.True(t, ok)
+	require.Equal(t, UpdateRollback{latest, previous}, plan)
+	title.Contents = []Content{latest, base, dlc}
+	plan, ok = title.RollbackPlan()
+	require.True(t, ok)
+	require.Equal(t, UpdateRollback{latest, base}, plan)
+	for _, contents := range [][]Content{
+		{base, dlc}, {latest}, {base, base, latest}, {base, latest, latest},
+		{base, latest, {latest.ID, latest.Version, "Update", "Internal"}},
+		{base, {app, 851968, "Update", "SD card"}}, {base, {latest.ID, 851968, "Update", "System"}},
+	} {
+		title.Contents = contents
+		_, ok := title.RollbackPlan()
+		require.False(t, ok)
+	}
+}
+
+func TestRollbackProtocol(t *testing.T) {
+	const catalog = fixtureCatalog + "content\t0100000000000800\t851968\tUpdate\tSD card\ncontent\t0100000000000800\t655360\tUpdate\tInternal\n"
+	for _, outcome := range []string{"complete", "partial", "failed"} {
+		s, request := catalogActionSession(t, "&rollback=1")
+		s.RefreshCatalog()
+		require.Equal(t, 204, request("POST", "/catalog/2", catalog).Code)
+		plan, ok := s.Snapshot().Titles[0].RollbackPlan()
+		require.True(t, ok)
+		old, _ := catalogActionSession(t, "&deletion=1")
+		require.Error(t, old.RollbackUpdate(1, fixtureTitle, plan))
+		require.Error(t, s.RollbackUpdate(1, fixtureTitle, plan))
+		require.Error(t, s.RollbackUpdate(2, fixtureTitle, UpdateRollback{plan.Keep, plan.Remove}))
+		require.NoError(t, s.RollbackUpdate(2, fixtureTitle, plan))
+		require.Error(t, s.RollbackUpdate(2, fixtureTitle, plan))
+		require.Equal(t, "rollback 1 2 "+fixtureTitle+"\n851968 SD card 655360 Internal Update", request("GET", "/poll", "").Body.String())
+		s.Cancel()
+		require.False(t, s.Snapshot().Job.Canceling)
+		require.Equal(t, "continue", request("POST", "/jobs/1/status", "state="+outcome+"&phase=rollback").Body.String())
+		require.Equal(t, "catalog 3", request("GET", "/poll", "").Body.String())
+		require.Error(t, s.RollbackUpdate(2, fixtureTitle, plan))
+	}
+}
+
+func TestLaunchWarningRequiresExplicitJobSpecificChoice(t *testing.T) {
+	const catalog = fixtureCatalog + "content\t0100000000000800\t851968\tUpdate\tSD card\n"
+	const code = "0x00015810"
+	for _, reply := range []string{"restore-update", "remove-update"} {
+		s, request := catalogActionSession(t, "&rollback=1&launchreset=1")
+		s.RefreshCatalog()
+		require.Equal(t, 204, request("POST", "/catalog/2", catalog).Code)
+		plan, ok := s.Snapshot().Titles[0].RollbackPlan()
+		require.True(t, ok)
+		require.NoError(t, s.RollbackUpdate(2, fixtureTitle, plan))
+		require.Contains(t, request("GET", "/poll", "").Body.String(), "rollback 1 ")
+		warn := func(value string) string {
+			return request("POST", "/jobs/1/status", "state=running&phase=launch-warning&message="+value).Body.String()
+		}
+		require.Equal(t, "wait", warn(code))
+		require.Equal(t, code, s.Snapshot().Job.LaunchWarning)
+		require.Equal(t, plan, s.Snapshot().Job.Versions)
+		s.AnswerLaunchWarning(2, code, true)
+		s.AnswerLaunchWarning(1, "0x00000001", true)
+		require.Equal(t, "wait", warn(code))
+		s.AnswerLaunchWarning(1, code, reply == "remove-update")
+		s.AnswerLaunchWarning(1, code, reply != "remove-update")
+		for range 2 {
+			require.Equal(t, reply, warn(code))
+			require.Empty(t, s.Snapshot().Job.LaunchWarning)
+		}
+		require.Equal(t, "restore-update", warn("0x00000002"))
+		require.Equal(t, "restore-update", warn("bad"))
+		require.Equal(t, "continue", request("POST", "/jobs/1/status", "state=canceled&phase=rollback&message=Update+restored").Body.String())
+		require.Contains(t, s.Snapshot().Diagnostics, "Update restored")
+		require.Equal(t, "continue", warn(code))
+		require.Empty(t, s.Snapshot().Job.LaunchWarning)
+		require.Equal(t, "catalog 3", request("GET", "/poll", "").Body.String())
+	}
+}
+
+func TestResetRequiredVersionUsesInstalledContentOnly(t *testing.T) {
+	old, _ := catalogActionSession(t, "&rollback=1")
+	base := Content{fixtureTitle, 0, "Base", "SD card"}
+	require.Error(t, old.ResetRequiredVersion(1, fixtureTitle, base))
+	s, request := catalogActionSession(t, "&launchreset=1")
+	current, ok := s.Snapshot().Titles[0].InstalledVersion()
+	require.True(t, ok)
+	require.Equal(t, base, current)
+	require.Error(t, s.ResetRequiredVersion(0, fixtureTitle, base))
+	require.NoError(t, s.ResetRequiredVersion(1, fixtureTitle, base))
+	require.Equal(t, "reset-version 1 1 "+fixtureTitle+"\n0 SD card Base", request("GET", "/poll", "").Body.String())
+	s.Cancel()
+	require.False(t, s.Snapshot().Job.Canceling)
+	require.Error(t, s.ResetRequiredVersion(1, fixtureTitle, base))
+	require.Equal(t, "continue", request("POST", "/jobs/1/status", "state=complete&phase=reset-version&diagnostic=launch+previous=v851968+requested=v0+resulting=v0").Body.String())
+	require.Contains(t, s.Snapshot().Diagnostics, "launch previous=v851968 requested=v0 resulting=v0")
+	require.Error(t, s.ResetRequiredVersion(1, fixtureTitle, base))
+	const catalog = fixtureCatalog + "content\t0100000000000800\t851968\tUpdate\tInternal\ncontent\t0100000000001001\t900000\tDLC\tSD card\n"
+	require.Equal(t, 204, request("POST", "/catalog/2", catalog).Code)
+	require.Error(t, s.ResetRequiredVersion(2, fixtureTitle, base))
+	current, ok = s.Snapshot().Titles[0].InstalledVersion()
+	require.True(t, ok)
+	require.Equal(t, uint32(851968), current.Version)
+	require.NoError(t, s.ResetRequiredVersion(2, fixtureTitle, current))
+	require.Equal(t, "reset-version 2 2 "+fixtureTitle+"\n851968 Internal Update", request("GET", "/poll", "").Body.String())
+}

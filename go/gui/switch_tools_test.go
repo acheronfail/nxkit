@@ -505,3 +505,102 @@ func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
 	render(denied)
 	require.NotNil(t, overlays.Top())
 }
+
+func TestBrowseUpdateRemovalShowsFallbackAndRequiresCurrentCatalog(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	const id = "010013c00e930000"
+	s := switchlink.Snapshot{Connected: true, CatalogRevision: 1, Titles: []switchlink.Title{{ID: id, Name: "Fixture", Contents: []switchlink.Content{
+		{ID: id, Kind: "Base", Storage: "Internal"},
+		{ID: "010013c00e930800", Kind: "Update", Version: 851968, Storage: "SD card"},
+	}}}}
+	render := func() {
+		tools.snapshot = s
+		for _, r := range tools.render {
+			r(s)
+		}
+	}
+	render()
+	var list *widget.List
+	visitTabWidgets(browse.region, func(obj fyne.CanvasObject) {
+		if l, ok := obj.(*widget.List); ok {
+			list = l
+		}
+	})
+	require.NotNil(t, list)
+	list.Select(0)
+	requireTabLabelContaining(t, browse.region, "Update NXKit Companion to 1.22")
+	require.Zero(t, visibleButtonCountByText(browse.region, "Remove update…"))
+	s.Device.Rollback = true
+	render()
+	requireTabLabelContaining(t, browse.region, "No older update is installed.")
+	require.Zero(t, visibleButtonCountByText(browse.region, "Reset required version…"))
+	s.Device.LaunchReset = true
+	render()
+	reset := findVisibleButtonByText(t, browse.region, "Reset required version…")
+	require.False(t, reset.Disabled())
+	requireTabLabelContaining(t, browse.region, "Match the required version to v851968.")
+	remove := findVisibleButtonByText(t, browse.region, "Remove update…")
+	require.False(t, remove.Disabled())
+	s.CatalogPending = true
+	render()
+	require.True(t, remove.Disabled())
+	require.True(t, reset.Disabled())
+	s.CatalogPending = false
+	s.CatalogRevision++
+	s.Titles[0].Contents = append(s.Titles[0].Contents, switchlink.Content{ID: "010013c00e930800", Kind: "Update", Storage: "SD card", Version: 655360})
+	render()
+	list.Select(0)
+	requireTabLabelContaining(t, browse.region, "Removing v851968 returns to update v655360")
+	s.Job = switchlink.Job{ID: 1, Action: "rollback", State: "queued", Name: "Fixture"}
+	render()
+	require.True(t, remove.Disabled())
+	requireTabLabel(t, browse.region, "Removing update for Fixture…")
+	s.Job = switchlink.Job{}
+	s.CatalogRevision++
+	s.Titles[0].Contents = s.Titles[0].Contents[:1]
+	render()
+	list.Select(0)
+	require.Zero(t, visibleButtonCountByText(browse.region, "Remove update…"))
+	requireTabLabelContaining(t, browse.region, "Match the required version to v0.")
+	require.False(t, reset.Disabled())
+	window := test.NewTempWindow(t, browse.region)
+	previous := mainWindow
+	mainWindow = window
+	t.Cleanup(func() { mainWindow = previous })
+	tools.session = &switchlink.Session{}
+	test.Tap(reset)
+	popup := window.Canvas().Overlays().Top().(*widget.PopUp)
+	require.NotNil(t, findButtonByText(t, popup.Content, "Reset to v0"))
+	test.Tap(findButtonByText(t, popup.Content, "Cancel"))
+	require.Nil(t, window.Canvas().Overlays().Top())
+}
+
+func TestLaunchWarningChoicesAndTimeout(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
+	window := test.NewTempWindow(t, widget.NewLabel("Browse installed titles"))
+	previous := mainWindow
+	mainWindow = window
+	t.Cleanup(func() { mainWindow = previous })
+	job := switchlink.Job{ID: 2, Action: "rollback", Name: "Silksong", State: "running", Phase: "launch-warning", LaunchWarning: "0x00015810",
+		Versions: switchlink.UpdateRollback{Remove: switchlink.Content{Version: 851968}, Keep: switchlink.Content{Kind: "Base"}}}
+	var decisions []bool
+	overlays := window.Canvas().Overlays()
+	for _, choice := range []string{"Restore update", "Finish removal"} {
+		confirmLaunchWarning(job, func(ok bool) { decisions = append(decisions, ok) })
+		popup := overlays.Top().(*widget.PopUp)
+		test.Tap(findButtonByText(t, popup.Content, choice))
+	}
+	require.Equal(t, []bool{false, true}, decisions)
+	tools := &switchTools{session: &switchlink.Session{}}
+	render := tools.jobPrompt()
+	s := switchlink.Snapshot{Connected: true, Job: job}
+	render(s)
+	first := overlays.Top()
+	require.NotNil(t, first)
+	render(s)
+	require.Same(t, first, overlays.Top())
+	s.Job.State, s.Job.LaunchWarning = "canceled", ""
+	render(s)
+	require.Nil(t, overlays.Top())
+}

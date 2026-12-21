@@ -1,5 +1,6 @@
 // installer.cpp - see installer.h. Clean-room install state machine.
 #include "installer.h"
+#include "../../firmware.h"
 #include "../crypto/ncz.h"
 #include "../fs/package.h"
 #include "meta_builder.h"
@@ -47,7 +48,7 @@ bool parseContentId(const std::string& name, ContentId& out) {
     return true;
 }
 
-InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storage) {
+InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storage, uint32_t firmware) {
     InstallResult r;
     // `phase` tracks where we are; on a `goto fail` it still holds the phase we were
     // in, so r.failedPhase is set correctly at the fail label (no per-site edits).
@@ -153,6 +154,7 @@ InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storag
 
     // --- Phase 1: register Meta NCAs and read all CNMTs ---
     std::vector<MetaToSet> metas;
+    uint32_t requiredFirmware = 0;
     std::map<ContentId, ContentRequirement> requiredContent;
     for (const auto& e : package.entries()) {
         bool metaNca = endsWith(e.name, ".cnmt.nca");
@@ -171,6 +173,7 @@ InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storag
         uint64_t metaSize = metaNcz ? crypto::nczReconstructedSize(nsp, e.offset, e.size) : e.size;
         MetaToSet ms;
         if (!buildNcmMeta(cnmt.data(), cnmt.size(), metaId, metaSize, ms)) { r.error = "buildNcmMeta"; goto fail; }
+        requiredFirmware = std::max(requiredFirmware, nxkit::systemVersion(ms.requiredSystemVersion));
         for (const auto& content : ms.contents) {
             const auto [it, inserted] = requiredContent.emplace(content.id, content);
             if (!inserted && (it->second.size != content.size || it->second.digest != content.digest)) {
@@ -181,6 +184,11 @@ InstallResult Installer::installPackage(io::ContentSource& nsp, StorageId storag
         metas.push_back(std::move(ms));
     }
     if (metas.empty()) { r.error = "no Meta NCA in package"; goto fail; }
+
+    if (requiredFirmware > firmware && (!obs_ || !obs_->confirmFirmware(requiredFirmware))) {
+        r.cancelled = true;
+        goto fail;
+    }
 
     // --- Phase 2: install only non-Meta NCAs referenced by installed CNMT records ---
     uint64_t available = 0;

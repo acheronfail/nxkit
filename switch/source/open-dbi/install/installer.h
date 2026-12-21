@@ -68,6 +68,8 @@ struct InstallObserver {
     virtual ~InstallObserver() = default;
     virtual void onPhase(Phase, const char*) {}   // entering / progressing a phase
     virtual void onBytesProcessed(uint64_t, uint64_t) {} // bytes written or verified in the current NCA
+    // Called once, before installing game content or importing tickets.
+    virtual bool confirmFirmware(uint32_t required) = 0;
     virtual void onContentPlan(uint64_t, size_t) {} // bytes and count referenced by the CNMTs
     virtual void onContentComplete(uint64_t) {} // one referenced NCA registered or verified
     // Checked before importing tickets. After that point, finish the commit or recover.
@@ -99,7 +101,7 @@ public:
 
     // Read an NSP, NSZ, XCI, or XCZ from the source: register Meta NCAs,
     // read CNMTs, write referenced content, import tickets, then commit metadata.
-    InstallResult installPackage(io::ContentSource& nsp, StorageId storage);
+    InstallResult installPackage(io::ContentSource& nsp, StorageId storage, uint32_t firmware);
 
 private:
     InstallBackend& backend_;

@@ -83,7 +83,7 @@ std::string formatId(u64 id) {
     return text;
 }
 
-void listStorage(Storage location, std::map<u64, std::string>& byTitle, bool& incomplete) {
+void listStorage(Storage location, std::vector<InstalledMeta>& result, bool& incomplete) {
     NcmContentMetaDatabase database{};
     auto rc = ncmOpenContentMetaDatabase(&database, location.id);
     if (R_FAILED(rc)) {
@@ -108,16 +108,16 @@ void listStorage(Storage location, std::map<u64, std::string>& byTitle, bool& in
     }
     incomplete |= written < total;
     for (s32 i = 0; i < written; ++i) {
-        const auto& entry = records[i];
-        const auto* kind = typeName(entry.key.type);
-        if (!kind || entry.key.install_type != NcmContentInstallType_Full || !entry.application_id)
-            continue;
-        auto& lines = byTitle[entry.application_id];
-        lines += "content\t" + formatId(entry.key.id) + '\t' + std::to_string(entry.key.version) +
-                 '\t' + kind + '\t' + location.name + '\n';
+        result.push_back({records[i], location.id, location.name});
     }
 }
 
+}
+
+bool listInstalled(std::vector<InstalledMeta>& result) {
+    bool incomplete = false;
+    for (const auto& storage : locations) listStorage(storage, result, incomplete);
+    return !incomplete;
 }
 
 Catalog readCatalog() {
@@ -130,9 +130,18 @@ Catalog readCatalog() {
         return result;
     }
     std::map<u64, std::string> byTitle;
-    bool incomplete = false;
-    for (const auto& storage : locations) listStorage(storage, byTitle, incomplete);
+    std::vector<InstalledMeta> records;
+    bool incomplete = !listInstalled(records);
     ncmExit();
+    for (const auto& record : records) {
+        const auto& entry = record.entry;
+        const auto* kind = typeName(entry.key.type);
+        if (!kind || entry.key.install_type != NcmContentInstallType_Full || !entry.application_id)
+            continue;
+        auto& lines = byTitle[entry.application_id];
+        lines += "content\t" + formatId(entry.key.id) + '\t' + std::to_string(entry.key.version) +
+                 '\t' + kind + '\t' + record.location + '\n';
+    }
 
     const bool controlAvailable = R_SUCCEEDED(nsInitialize());
     auto control = std::make_unique<NsApplicationControlData>();

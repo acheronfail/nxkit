@@ -368,6 +368,9 @@ func packageTitlesText(metadata packagefile.Metadata) string {
 	lines := make([]string, 0, len(metadata.Titles)+1)
 	for _, title := range metadata.Titles {
 		text := fmt.Sprintf("%s %016X  ·  v%d", title.Kind(), title.TitleID, title.Version)
+		if title.RequiredSystemVersion != 0 {
+			text += "  ·  Requires Horizon " + title.RequiredSystemVersion.String()
+		}
 		if title.ApplicationID != 0 && title.ApplicationID != title.TitleID {
 			text += fmt.Sprintf("  ·  Base %016X", title.ApplicationID)
 		}

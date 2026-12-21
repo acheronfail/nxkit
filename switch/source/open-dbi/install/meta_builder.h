@@ -23,6 +23,7 @@ struct ContentRequirement {
 struct MetaToSet {
     uint64_t id = 0;
     uint32_t version = 0;
+    uint32_t requiredSystemVersion = 0;
     uint8_t  type = 0;          // NcmContentMetaType (0x80 App, 0x81 Patch, ...)
     std::vector<uint8_t> blob;  // the ncm meta-db payload
     std::vector<ContentRequirement> contents; // referenced non-fragment NCAs

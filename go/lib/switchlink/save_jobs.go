@@ -13,6 +13,18 @@ func (j Job) statusReply(reportedState string) string {
 	if j.Canceling {
 		return "cancel"
 	}
+	if j.Action == "rollback" && j.State == "running" && j.Phase == "launch-warning" {
+		if j.launchReply == "" {
+			return "wait"
+		}
+		return j.launchReply
+	}
+	if j.Action == "install" && j.State == "running" && j.Phase == "firmware" {
+		if j.PendingFirmware != "" {
+			return "wait"
+		}
+		return "firmware-approved"
+	}
 	if reportedState == "complete" && (j.Action == "save-export" || j.Action == "sd-download") {
 		prefix := "backup"
 		if j.Action == "sd-download" {

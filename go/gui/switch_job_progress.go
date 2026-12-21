@@ -102,6 +102,8 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Writing content"
 		case "verify-nca":
 			phase = "Checking installed content"
+		case "firmware":
+			phase = "Waiting for firmware confirmation"
 		case "content-meta":
 			phase = "Processing title metadata"
 		case "import-ticket":
@@ -122,6 +124,15 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Exporting saves"
 		case "save-restore":
 			phase = "Restoring saves"
+		case "launch-warning":
+			phase = "Waiting for the Switch…"
+			if job.LaunchWarning != "" {
+				return "Waiting for your choice…", toolRunning, widget.WarningImportance
+			}
+		case "reset-version":
+			phase = "Resetting required version…"
+		case "rollback":
+			phase = "Removing update…"
 		case "delete":
 			phase = "Deleting title…"
 		case "sd-delete":
@@ -135,7 +146,7 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 	case "canceled":
 		return "Canceled", toolCanceled, widget.WarningImportance
 	case "partial":
-		if job.Action == "save-restore" {
+		if job.Action == "save-restore" || job.Action == "rollback" {
 			return "Incomplete", toolWarning, widget.WarningImportance
 		}
 		return "Completed with warning", toolWarning, widget.WarningImportance

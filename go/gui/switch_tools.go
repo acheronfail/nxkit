@@ -1,11 +1,13 @@
 package gui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/acheronfail/nxkit/lib/keys"
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
 
@@ -38,6 +41,7 @@ type switchTools struct {
 
 func newSwitchTools(deps toolsTabDependencies) (*switchTools, *fileToolPane, *fileToolPane, *fileToolPane) {
 	tools := &switchTools{connectMode: "USB"}
+	tools.render = append(tools.render, tools.jobPrompt())
 	browse, install, sdCard := tools.browsePane(deps), tools.installPane(deps), tools.sdCardPane(deps)
 	if runtime.GOOS == "linux" {
 		tools.render = append(tools.render, tools.checkUSBAccess)
@@ -346,6 +350,13 @@ func (t *switchTools) updateTitleImage(icon *canvas.Image, revision uint64, id s
 	}
 }
 
+func rollbackDestination(plan switchlink.UpdateRollback) string {
+	if plan.Keep.Kind == "Base" {
+		return fmt.Sprintf("Removing v%d returns to the base game (v%d). No older update is installed.", plan.Remove.Version, plan.Keep.Version)
+	}
+	return fmt.Sprintf("Removing v%d returns to update v%d on %s.", plan.Remove.Version, plan.Keep.Version, plan.Keep.Storage)
+}
+
 func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
 		title: "Browse installed titles", description: "See base titles, updates, and DLC on the connected Switch.",
@@ -382,12 +393,91 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		confirm.Show()
 	})
 	remove.Importance = widget.DangerImportance
-	selection := container.NewVBox(switchFieldAction(detailsHeading, remove), updateHint, details)
+	rollbackHint := toolText("")
+	rollback := widget.NewButton("Remove update…", func() {
+		title, session, shownRevision := selected, t.session, revision
+		plan, ok := title.RollbackPlan()
+		if !ok || session == nil {
+			return
+		}
+		name := title.ID
+		if title.Name != "" {
+			name = title.Name + " (" + title.ID + ")"
+		}
+		message := fmt.Sprintf("%s\n\n%s\n\nNXKit keeps the base game, DLC and saves. Back up your saves first. Older versions may not read newer saves.",
+			name, rollbackDestination(plan))
+		confirm := dialog.NewConfirm("Remove game update?", message, func(ok bool) {
+			if !ok || session != t.session {
+				return
+			}
+			if err := session.RollbackUpdate(shownRevision, title.ID, plan); err != nil {
+				showError(err)
+				return
+			}
+			t.update()
+		}, mainWindow)
+		confirm.SetDismissText("Cancel")
+		confirm.SetConfirmText(fmt.Sprintf("Remove v%d", plan.Remove.Version))
+		confirm.SetConfirmImportance(widget.DangerImportance)
+		confirm.Show()
+	})
+	rollbackRow := switchFieldAction(rollbackHint, rollback)
+	resetHint := toolText("")
+	reset := widget.NewButton("Reset required version…", func() {
+		title, session, shownRevision := selected, t.session, revision
+		current, ok := title.InstalledVersion()
+		if !ok || session == nil {
+			return
+		}
+		name := title.Name
+		if name == "" {
+			name = title.ID
+		}
+		message := fmt.Sprintf("Match the required game version for %s to the installed version (v%d)?\n\nThis leaves game files, saves and system firmware unchanged. The game may still need a system update.", name, current.Version)
+		confirm := dialog.NewConfirm("Reset required version?", message, func(ok bool) {
+			if !ok || session != t.session {
+				return
+			}
+			if err := session.ResetRequiredVersion(shownRevision, title.ID, current); err != nil {
+				showError(err)
+				return
+			}
+			t.update()
+		}, mainWindow)
+		confirm.SetDismissText("Cancel")
+		confirm.SetConfirmText(fmt.Sprintf("Reset to v%d", current.Version))
+		confirm.Show()
+	})
+	resetRow := switchFieldAction(resetHint, reset)
+	selection := container.NewVBox(switchFieldAction(detailsHeading, remove), updateHint, details, rollbackRow, resetRow)
 	selection.Hide()
 	refreshSelection := func(s switchlink.Snapshot) {
 		visible := selected.ID != "" && s.Connected
 		changed := selection.Visible() != visible
 		setToolVisible(selection, visible)
+		plan, canRollback := selected.RollbackPlan()
+		setToolVisible(rollbackRow, canRollback)
+		setToolVisible(rollback, canRollback && s.Device.Rollback)
+		ready := visible && !s.CatalogPending && s.CatalogWarning == "" && !s.Job.Active()
+		setToolEnabled(rollback, ready && canRollback && s.Device.Rollback)
+		current, canReset := selected.InstalledVersion()
+		setToolVisible(resetRow, canReset && s.Device.LaunchReset)
+		setToolVisible(reset, canReset && s.Device.LaunchReset)
+		setToolEnabled(reset, ready && canReset && s.Device.LaunchReset)
+		if canReset && s.Device.LaunchReset {
+			setLabel(resetHint, fmt.Sprintf("Still asked for a game update? Match the required version to v%d.", current.Version))
+		}
+		if canRollback {
+			hint := rollbackDestination(plan)
+			if !s.Device.Rollback {
+				hint = "Update NXKit Companion to 1.22 or later to remove only the update."
+			} else if s.CatalogWarning != "" {
+				hint = "Refresh the complete title list before removing an update."
+			} else if !s.Device.LaunchReset {
+				hint += " Update Companion to 1.23 for launch warnings and version reset."
+			}
+			setLabel(rollbackHint, hint)
+		}
 		setToolVisible(updateHint, !s.Device.Deletion)
 		setToolVisible(remove, s.Device.Deletion)
 		setToolEnabled(remove, visible && s.Device.Deletion && len(selected.Contents) != 0 && !s.CatalogPending && !s.Job.Active())
@@ -469,7 +559,9 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	)
 	deletionStatus := toolHeading("")
 	deletionProgress, setDeletionProgress := newActivityStatus(deletionStatus)
-	feedback := t.addJobFeedback(pane, func(action string) bool { return action == "delete" },
+	feedback := t.addJobFeedback(pane, func(action string) bool {
+		return action == "delete" || action == "rollback" || action == "reset-version"
+	},
 		switchControlPanel(deletionProgress), func(s switchlink.Snapshot) {
 			if s.Job.ID == 0 {
 				setDeletionProgress("", false)
@@ -477,8 +569,17 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 			}
 			_, _, deletionStatus.Importance = switchJobState(s.Job, s.Connected)
 			message := "Deleting " + s.Job.Name + "…"
-			if !s.Connected {
-				message = "Waiting for the Switch to confirm deletion…"
+			switch {
+			case !s.Connected:
+				message = "Waiting for the Switch to confirm the result…"
+			case s.Job.LaunchWarning != "":
+				message = "Waiting for your choice…"
+			case s.Job.Phase == "launch-warning":
+				message = "Waiting for the Switch to confirm your choice…"
+			case s.Job.Action == "reset-version":
+				message = "Resetting required version for " + s.Job.Name + "…"
+			case s.Job.Action == "rollback":
+				message = "Removing update for " + s.Job.Name + "…"
 			}
 			if setDeletionProgress(message, s.Connected) && pane.onLayout != nil {
 				pane.onLayout()
@@ -533,6 +634,31 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 	connectionHint := toolText("Connect a Switch to install titles.")
 	connectionHint.Importance = widget.LowImportance
 	inspectionHint, setInspectionHint := newActivityStatus(toolText(""))
+	firmwareLabel := toolText("")
+	firmwareHint, setFirmwareHint := newActivityStatus(firmwareLabel)
+	var checked firmwareCheck
+	var checking, incompatible bool
+	var checkedKeys *keys.Keys
+	var cancel context.CancelFunc
+	check := func(input string) {
+		if cancel != nil {
+			cancel()
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		cancel = stop
+		checking = true
+		keyset := packageKeys()
+		checkedKeys = keyset
+		go func() {
+			result := checkPackageFirmware(ctx, input, keyset)
+			deps.updateUI(func() {
+				if ctx.Err() == nil && path == input {
+					checked, checking = result, false
+					t.update()
+				}
+			})
+		}()
+	}
 	target := "sd"
 	selectTarget := func(value string) { target = value; t.update() }
 	sd := newSwitchDestination("SD card", func() { selectTarget("sd") })
@@ -557,6 +683,7 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 			pkg.Close()
 		}
 		path = input
+		check(path)
 		selected.SetText(input)
 		setFeedback("")
 		t.update()
@@ -566,21 +693,37 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 		deps.chooseFile("Choose a Switch package", []nativeFileFilter{extensionFilter("Switch packages", extensions...)}, pick)
 	})
 	run := widget.NewButton("Install", func() {
-		if t.session == nil || path == "" {
+		if t.session == nil || path == "" || checking {
 			return
 		}
-		if err := t.session.Install(path, target); err != nil {
-			setFeedback(err.Error())
+		session, input, destination, checkResult := t.session, path, target, checked
+		install := func(confirmed string) {
+			if t.session != session || path != input || target != destination || checking || checked != checkResult {
+				return
+			}
+			if err := session.InstallWithFirmwareConfirmation(input, destination, confirmed); err != nil {
+				setFeedback(err.Error())
+				return
+			}
+			setFeedback("")
+			t.update()
+		}
+		if incompatible {
+			required := checked.required.String()
+			confirmFirmware(filepath.Base(input), required, t.snapshot.Device.Firmware, func(ok bool) {
+				if ok {
+					install(required)
+				}
+			})
 			return
 		}
-		setFeedback("")
-		t.update()
+		install("")
 	})
 	run.Importance = widget.HighImportance
 	progress := t.jobFeedback(pane, false)
 	packageForm := switchControlPanel(
 		connectionHint,
-		switchPickerRow(choose, selected),
+		switchPickerRow(choose, selected), firmwareHint,
 		newSectionHeading("Destination"), container.NewGridWithColumns(2,
 			container.New(layout.NewCustomPaddedLayout(0, 0, 0, controlGap-theme.Padding()), sd.content()), internal.content()),
 		inspectionHint, feedback, widget.NewSeparator(), switchWorkflowFooter(run),
@@ -594,6 +737,29 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 		setToolVisible(connectionHint, !s.Connected)
 		setSwitchLabelsEnabled(s.Connected, selected)
 		setToolEnabled(choose, ready)
+		if path != "" && checkedKeys != packageKeys() {
+			check(path)
+		}
+		firmwareMessage := ""
+		incompatible = false
+		if path != "" {
+			if checking {
+				firmwareMessage = "Checking firmware requirements…"
+			} else {
+				firmwareMessage, incompatible = checked.status(s.Device.Firmware)
+			}
+		}
+		importance := widget.MediumImportance
+		if incompatible || (!checking && checked.incomplete) {
+			importance = widget.WarningImportance
+		}
+		if firmwareLabel.Importance != importance {
+			firmwareLabel.Importance = importance
+			firmwareLabel.Refresh()
+		}
+		if setFirmwareHint(firmwareMessage, checking && path != "") && pane.onLayout != nil {
+			pane.onLayout()
+		}
 		inspection := s.Inspection
 		message := ""
 		if ready && path != "" && s.Device.Storage && inspection.Revision == 0 && t.session != nil {
@@ -624,7 +790,7 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 		if target == "nand" {
 			selectedSpace, selectedEstimate = s.Storage.Internal, inspection.Internal
 		}
-		setToolEnabled(run, ready && path != "" && !inspection.Pending && estimatedSpaceShortfall(selectedSpace, selectedEstimate) == 0)
+		setToolEnabled(run, ready && path != "" && !checking && !inspection.Pending && estimatedSpaceShortfall(selectedSpace, selectedEstimate) == 0)
 	})
 	return pane
 }

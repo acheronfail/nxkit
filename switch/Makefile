@@ -3,7 +3,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE := NXKit Companion
 APP_AUTHOR := NXKit contributors
-APP_VERSION := 1.21
+APP_VERSION := 1.23
 TARGET := nxkit-companion
 BUILD := build
 SOURCES := source source/open-dbi/install source/open-dbi/http source/open-dbi/crypto
@@ -31,6 +31,7 @@ clean:
 	@rm -rf $(BUILD) $(TARGET).elf $(TARGET).nacp $(TARGET).nro
 else
 all: $(OUTPUT).nro
+$(OUTPUT).nacp: $(CURDIR)/../Makefile
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp $(APP_ICON)
 $(OUTPUT).elf: $(OFILES)
 -include $(OFILES:.o=.d)

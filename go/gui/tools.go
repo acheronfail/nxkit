@@ -84,6 +84,7 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 			pane.refresh()
 		}
 		inspect.refresh()
+		install.refresh()
 	}, close: func() {
 		for _, pane := range slices.Concat(split.panes, convert.panes, []*fileToolPane{inspect}) {
 			if pane.job.running() {

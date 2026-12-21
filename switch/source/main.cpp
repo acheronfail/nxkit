@@ -1,4 +1,6 @@
 #include "catalog.h"
+#include "firmware.h"
+#include "rollback.h"
 #include "discovery.h"
 #include "save_backup.h"
 #include "sd_copy.h"
@@ -36,7 +38,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.21";
+constexpr const char* companionVersion = "1.23";
 constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
@@ -306,7 +308,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&saves=1&sdfiles=1&disconnect=1";
+        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&rollback=1&launchreset=1&saves=1&sdfiles=1&disconnect=1";
 }
 
 struct Status {
@@ -561,6 +563,18 @@ public:
         mutexUnlock(&progressMutex_);
     }
 
+    bool confirmFirmware(uint32_t required) override {
+        const auto version = nxkit::versionText(required);
+        setPhase("firmware", false, 0, version.c_str());
+        // Keep sending progress on both transports while awaiting a decision.
+        while (!shouldCancel()) {
+            if (firmwareApproved_) return true;
+            if (confirmOnConsole_ && (padGetButtonsDown(&pad_) & HidNpadButton_A)) return true;
+            svcSleepThread(16000000);
+        }
+        return false;
+    }
+
     void onContentPlan(uint64_t bytes, size_t files) override {
         mutexLock(&progressMutex_);
         event_.contentTotal = bytes;
@@ -631,12 +645,25 @@ private:
         auto event = sample(false);
         lastUpdate_ = Clock::now();
         if (stop_.load(std::memory_order_relaxed)) return false;
-        drawJob(heading_, event, phaseLabel(event.phase), finishing_ ? "" : "B  Cancel");
+        const bool warning = std::string_view(event.phase) == "firmware";
+        if (!warning) drawJob(heading_, event, phaseLabel(event.phase), finishing_ ? "" : "B  Cancel");
         std::string response;
         const bool ok = sendStatus(client, url_, event, response);
         if (stop_.load(std::memory_order_relaxed)) return false;
         if (!ok) connectionLost_ = true;
         else if (!finishing_ && response == "cancel") canceled_ = true;
+        else if (warning) {
+            if (response == "firmware-approved") firmwareApproved_ = true;
+            else {
+                // Older desktops always reply "continue". That is not consent.
+                const bool local = response == "continue";
+                draw("Firmware warning", "Requires Horizon " + event.item + ". This Switch runs " +
+                     nxkit::versionText(hosversionGet()) + ". The game may not launch.",
+                     local ? "A  Install anyway    B  Cancel" : "Confirm in NXKit on the computer    B  Cancel",
+                     Tone::Warning);
+                confirmOnConsole_ = local;
+            }
+        }
         return !connectionLost() && !canceled();
     }
 
@@ -718,6 +745,7 @@ private:
     std::atomic<bool> canceled_{false};
     std::atomic<bool> connectionLost_{false};
     std::atomic<bool> finishing_{false};
+    std::atomic<bool> firmwareApproved_{false}, confirmOnConsole_{false};
 };
 
 Status install(SessionClient& http, const std::string& job, StorageId target, std::string_view name, PadState& pad) {
@@ -783,7 +811,7 @@ Status install(SessionClient& http, const std::string& job, StorageId target, st
     const auto exitLock = appletLockExit();
     dbi::install::Installer installer(backend);
     installer.setObserver(&observer);
-    const auto outcome = installer.installPackage(package, target);
+    const auto outcome = installer.installPackage(package, target, hosversionGet() & 0xffffff);
     package.close();
     if (R_SUCCEEDED(exitLock)) appletUnlockExit();
     http.cancelRangesWhen(nullptr, nullptr);
@@ -991,6 +1019,32 @@ Status transferSaves(SessionClient& http, const std::string& job, bool restore, 
     return status;
 }
 
+bool confirmRemoval(SessionClient& http, const std::string& url, PadState& pad, const std::string& code) {
+    Status warning;
+    warning.phase = "launch-warning";
+    warning.message = code;
+    warning.diagnostic = dbi::log::diagnostics();
+    draw("Game may need an update", "Choose in NXKit on your computer. Restoring in 2 minutes if unanswered.",
+         "B  Restore update", Tone::Warning);
+    const auto deadline = Clock::now() + std::chrono::minutes(2);
+    while (appletMainLoop() && http.available() && Clock::now() < deadline) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & HidNpadButton_B) break;
+        std::string reply;
+        if (!sendStatus(http, url, warning, reply)) break;
+        if (reply == "remove-update" && Clock::now() < deadline) {
+            draw("Finishing update removal", "Keeping the remaining version", "Do not turn off the console");
+            dbi::log::line("launch warning accepted");
+            return true;
+        }
+        if (reply != "wait") break;
+        svcSleepThread(500'000'000);
+    }
+    draw("Restoring update", "Keeping the installed update", "Do not turn off the console");
+    dbi::log::line("launch warning restoring update");
+    return false;
+}
+
 void runSession(SessionClient& http, const std::string& base, PadState& pad, const std::string& nroPath,
                 std::string lastMessage = "Use Browse installed titles or Install titles on the computer.") {
     std::optional<AutoSleepGuard> transferSleepGuard;
@@ -1125,20 +1179,47 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                             if (!interrupted) continue;
                         }
                     }
-                } else if (action.substr(0, 7) == "delete ") {
-                    action.remove_prefix(7);
+                } else if (action.substr(0, 7) == "delete " || action.substr(0, 9) == "rollback " ||
+                           action.substr(0, 14) == "reset-version ") {
+                    const auto command = action.substr(0, action.find(' '));
+                    const bool deleting = command == "delete";
+                    const bool reset = command == "reset-version";
+                    action.remove_prefix(command.size() + 1);
                     const auto space = action.find(' ');
                     if (space != std::string_view::npos && idNumber(action.substr(0, space), id)) {
                         uint64_t revision = 0, titleId = 0;
                         pendingResult = {};
                         pendingResult.state = "failed";
-                        pendingResult.phase = "delete";
-                        pendingResult.message = "Refresh the installed title list and try again.";
-                        if (parseCatalogTitle(action.substr(space + 1), revision, titleId) && revision == catalogRevision &&
-                            std::binary_search(catalog.ids.begin(), catalog.ids.end(), titleId)) {
-                            pendingResult = deleteTitle(titleId);
-                        }
                         pendingResultUrl = base + "/jobs/" + std::to_string(id) + "/status";
+                        pendingResult.phase = deleting ? "delete" : reset ? "reset-version" : "rollback";
+                        pendingResult.message = "Refresh the installed title list and try again.";
+                        action.remove_prefix(space + 1);
+                        const auto newline = action.find('\n');
+                        if (deleting == (newline == std::string_view::npos) &&
+                            parseCatalogTitle(action.substr(0, newline), revision, titleId) && revision == catalogRevision &&
+                            std::binary_search(catalog.ids.begin(), catalog.ids.end(), titleId)) {
+                            if (deleting) {
+                                pendingResult = deleteTitle(titleId);
+                            } else if (catalog.warning.empty()) {
+                                AutoSleepGuard sleepGuard;
+                                draw(reset ? "Resetting required version" : "Removing game update",
+                                     "Checking installed versions", "Do not turn off the console");
+                                if (R_SUCCEEDED(appletLockExit())) {
+                                    const auto expected = action.substr(newline + 1);
+                                    const auto result = reset ? nxkit::resetRequiredVersion(titleId, expected) :
+                                        nxkit::rollbackUpdate(titleId, expected, [&](const std::string& code) {
+                                            return confirmRemoval(http, pendingResultUrl, pad, code);
+                                        });
+                                    appletUnlockExit();
+                                    pendingResult.state = result.state;
+                                    pendingResult.message = result.message;
+                                    pendingResult.diagnostic = dbi::log::diagnostics();
+                                } else {
+                                    pendingResult.message = "Could not lock the session. No changes made.";
+                                }
+                            }
+                            catalogRevision = 0;
+                        }
                         nextStorage = Clock::time_point{};
                         nextPoll = Clock::now();
                         showResult();

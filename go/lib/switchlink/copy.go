@@ -114,6 +114,10 @@ func jobLabel(action string) string {
 		return "File deletion"
 	case "update":
 		return "Companion update"
+	case "reset-version":
+		return "Required version reset"
+	case "rollback":
+		return "Update removal"
 	case "delete":
 		return "Title deletion"
 	case "save-export":

@@ -1,6 +1,7 @@
 // ncm_backend.cpp - real libnx ncm + custom es IPC InstallBackend. See ncm_backend.h.
 #include "ncm_backend.h"
 #include "record_id.h"
+#include "../../control_cache.h"
 #include "../log/log.h"
 #include <switch.h>
 #include <cstdio>
@@ -300,8 +301,11 @@ bool NcmBackend::pushApplicationRecords() {
             .buffers = { { records.data(), records.size() * sizeof(ContentStorageRecord) } });
         dbi::log::result("ns", "pushApplicationRecord", rc);
         if (R_FAILED(rc)) allPublished = false;
-        else dbi::log::line("[ns] pushApplicationRecord OK (appId=%016llx, metas=%zu)",
-                            (unsigned long long)appId, records.size());
+        else {
+            dbi::log::line("[ns] pushApplicationRecord OK (appId=%016llx, metas=%zu)",
+                           (unsigned long long)appId, records.size());
+            nxkit::invalidateControlCache(am, appId);
+        }
     }
     serviceClose(&am);
     nsExit();

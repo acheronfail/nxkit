@@ -90,7 +90,9 @@ func newSwitchJobResult(onDismiss func()) (*fyne.Container, func(switchlink.Job)
 			title = operation + " canceled"
 		case "partial":
 			title = operation + " completed with warning"
-			if job.Action == "save-restore" {
+			if job.Action == "rollback" {
+				title = "Check update removal"
+			} else if job.Action == "save-restore" {
 				title = "Save restore incomplete"
 			}
 		case "failed":
@@ -136,6 +138,10 @@ func switchJobResultTitles(action string) (operation, success string) {
 		return "Save export", "Save export complete"
 	case "save-restore":
 		return "Save restore", "Save restore complete"
+	case "reset-version":
+		return "Version reset", "Required version reset"
+	case "rollback":
+		return "Update removal", "Update removed"
 	case "delete":
 		return "Title deletion", "Title deleted"
 	}

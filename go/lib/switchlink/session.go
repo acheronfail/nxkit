@@ -41,24 +41,31 @@ type Device struct {
 	Storage     bool
 	Artwork     bool
 	Deletion    bool
+	Rollback    bool
+	LaunchReset bool
 	SaveBackups bool
 }
 
 type Job struct {
-	ID         uint64
-	Action     string
-	Name       string
-	Target     string
-	State      string
-	Phase      string
-	Message    string
-	Diagnostic string
-	Written    uint64
-	Total      uint64
-	SourceSize uint64
-	Progress   JobProgress
-	Canceling  bool
-	dispatched bool
+	ID                uint64
+	Action            string
+	Name              string
+	Target            string
+	State             string
+	Phase             string
+	Message           string
+	Diagnostic        string
+	Written           uint64
+	Total             uint64
+	SourceSize        uint64
+	Progress          JobProgress
+	Canceling         bool
+	PendingFirmware   string
+	dispatched        bool
+	Versions          UpdateRollback
+	LaunchWarning     string
+	launchReply       string
+	confirmedFirmware string
 }
 
 // JobProgress contains optional measurements from newer companions.
@@ -332,6 +339,12 @@ func (s *Session) RefreshCatalog() {
 }
 
 func (s *Session) Install(path, target string) error {
+	return s.InstallWithFirmwareConfirmation(path, target, "")
+}
+
+// InstallWithFirmwareConfirmation scopes a desktop warning acknowledgement to
+// one job. A different requirement found by the console needs a fresh decision.
+func (s *Session) InstallWithFirmwareConfirmation(path, target, confirmed string) error {
 	if target != "sd" && target != "nand" {
 		return errors.New("choose SD card or internal storage")
 	}
@@ -339,10 +352,15 @@ func (s *Session) Install(path, target string) error {
 	if err != nil {
 		return err
 	}
-	return s.queue(pkg, "install", target)
+	return s.queueJob(pkg, Job{Action: "install", Target: target, confirmedFirmware: confirmed})
 }
 
 func (s *Session) queue(pkg *Package, action, target string) error {
+	return s.queueJob(pkg, Job{Action: action, Target: target})
+}
+
+func (s *Session) queueJob(pkg *Package, job Job) error {
+	action := job.Action
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || !s.connected() || s.job.Active() {
@@ -362,9 +380,24 @@ func (s *Session) queue(pkg *Package, action, target string) error {
 		return errors.New("use NXKit Companion 1.19 or newer to overwrite files")
 	}
 	s.pkg = pkg
-	s.job = Job{ID: s.job.ID + 1, Action: action, Name: pkg.Name, Target: target, State: "queued", SourceSize: uint64(pkg.Size())}
+	job.ID, job.Name, job.State, job.SourceSize = s.job.ID+1, pkg.Name, "queued", uint64(pkg.Size())
+	s.job = job
 	s.note(jobLabel(action) + " queued")
 	return nil
+}
+
+func (s *Session) AnswerFirmwareWarning(id uint64, required string, proceed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.job.ID != id || required == "" || s.job.PendingFirmware != required || s.job.Canceling || !s.job.Active() {
+		return
+	}
+	if proceed {
+		s.job.confirmedFirmware = required
+	} else {
+		s.job.Canceling = true
+	}
+	s.job.PendingFirmware = ""
 }
 
 func (s *Session) Cancel() {
@@ -373,7 +406,7 @@ func (s *Session) Cancel() {
 	if !s.job.Active() {
 		return
 	}
-	if (s.job.Action == "delete" || s.job.Action == "sd-delete") && s.job.dispatched {
+	if (s.job.Action == "delete" || s.job.Action == "rollback" || s.job.Action == "reset-version" || s.job.Action == "sd-delete") && s.job.dispatched {
 		return
 	}
 	if s.job.dispatched {
@@ -430,6 +463,8 @@ func (s *Session) attachPeer(r *http.Request) {
 		SDFiles: r.PostFormValue("sdfiles") == "1",
 		Storage: r.PostFormValue("storage") == "1",
 		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
+		Rollback:    r.PostFormValue("rollback") == "1",
+		LaunchReset: r.PostFormValue("launchreset") == "1",
 		SaveBackups: r.PostFormValue("saves") == "1",
 	}
 	s.catalogRequest++
@@ -477,6 +512,12 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "install %d %s\n%s", s.job.ID, s.job.Target, oneLine(s.job.Name, 254))
 		case "save-export":
 			fmt.Fprintf(w, "save-export %d %s", s.job.ID, s.job.Target)
+		case "rollback":
+			plan := s.job.Versions
+			fmt.Fprintf(w, "rollback %d %d %s\n%d %s %d %s %s", s.job.ID, s.catalogResult, s.job.Target, plan.Remove.Version, plan.Remove.Storage, plan.Keep.Version, plan.Keep.Storage, plan.Keep.Kind)
+		case "reset-version":
+			current := s.job.Versions.Keep
+			fmt.Fprintf(w, "reset-version %d %d %s\n%d %s %s", s.job.ID, s.catalogResult, s.job.Target, current.Version, current.Storage, current.Kind)
 		case "delete":
 			fmt.Fprintf(w, "delete %d %d %s", s.job.ID, s.catalogResult, s.job.Target)
 		case "sd-download", "sd-delete":
@@ -603,7 +644,30 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 	if phase != s.job.Phase || state != s.job.State {
 		s.note(strings.TrimSpace(jobLabel(s.job.Action) + " " + state + " " + phase))
 	}
+	s.job.LaunchWarning = ""
+	if s.job.Action == "rollback" && state == "running" && phase == "launch-warning" {
+		// Retry polls may repeat a decision, but never transfer approval to a different check.
+		code, err := strconv.ParseUint(strings.TrimPrefix(message, "0x"), 16, 32)
+		if err != nil || code == 0 || len(message) != 10 || !strings.HasPrefix(message, "0x") {
+			s.job.launchReply = "restore-update"
+		} else if s.job.launchReply == "" {
+			s.job.LaunchWarning = message
+		} else if message != s.job.Message {
+			s.job.launchReply = "restore-update"
+		}
+	} else {
+		s.job.launchReply = ""
+	}
 	s.job.State, s.job.Phase = state, phase
+	s.job.PendingFirmware = ""
+	if s.job.Action == "install" && state == "running" && phase == "firmware" && !s.job.Canceling {
+		required := oneLine(r.PostFormValue("item"), 32)
+		if required == "" {
+			s.job.Canceling = true
+		} else if required != s.job.confirmedFirmware {
+			s.job.PendingFirmware = required
+		}
+	}
 	s.job.Written, _ = strconv.ParseUint(r.PostFormValue("written"), 10, 64)
 	s.job.Total, _ = strconv.ParseUint(r.PostFormValue("total"), 10, 64)
 	s.job.Message = message
@@ -640,8 +704,11 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 		if s.inspectPkg != nil && s.job.Action == "install" {
 			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}
 		}
-		if s.job.Action == "delete" || (s.job.Action == "install" && (state == "complete" || state == "partial")) {
+		if s.job.Action == "delete" || s.job.Action == "rollback" || s.job.Action == "reset-version" || (s.job.Action == "install" && (state == "complete" || state == "partial")) {
 			s.catalogRequest++
+		}
+		if (s.job.Action == "rollback" || s.job.Action == "reset-version") && message != "" {
+			s.note(message)
 		}
 		if s.job.Diagnostic != "" {
 			s.note(s.job.Diagnostic)

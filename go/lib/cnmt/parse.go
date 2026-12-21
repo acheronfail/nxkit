@@ -6,11 +6,12 @@ import (
 )
 
 type Metadata struct {
-	TitleID       uint64
-	ApplicationID uint64
-	Version       uint32
-	Type          byte
-	Contents      []ContentRecord
+	TitleID               uint64
+	ApplicationID         uint64
+	Version               uint32
+	Type                  byte
+	RequiredSystemVersion SystemVersion
+	Contents              []ContentRecord
 }
 
 func Parse(data []byte) (Metadata, error) {
@@ -26,6 +27,10 @@ func Parse(data []byte) (Metadata, error) {
 		return Metadata{}, fmt.Errorf("truncated CNMT content records")
 	}
 	meta := Metadata{TitleID: le.Uint64(data), Version: le.Uint32(data[8:]), Type: data[0x0c]}
+	// DLC stores a required *application* version at the same offset.
+	if (meta.Type == TypeApplication || meta.Type == 0x81) && extended >= 12 {
+		meta.RequiredSystemVersion = SystemVersion(le.Uint32(data[headerSize+8:]) & 0xffff0000)
+	}
 	switch meta.Type {
 	case TypeApplication:
 		meta.ApplicationID = meta.TitleID
