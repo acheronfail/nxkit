@@ -1,13 +1,10 @@
 package gui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -20,7 +17,6 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"github.com/acheronfail/nxkit/lib/keys"
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
 
@@ -29,6 +25,8 @@ var companionNRO []byte
 
 type switchTools struct {
 	session       *switchlink.Session
+	installs      installQueue
+	deps          toolsTabDependencies
 	stop          chan struct{}
 	render        []func(switchlink.Snapshot)
 	snapshot      switchlink.Snapshot
@@ -40,7 +38,7 @@ type switchTools struct {
 }
 
 func newSwitchTools(deps toolsTabDependencies) (*switchTools, *fileToolPane, *fileToolPane, *fileToolPane) {
-	tools := &switchTools{connectMode: "USB"}
+	tools := &switchTools{connectMode: "USB", deps: deps, installs: installQueue{target: "sd"}}
 	tools.render = append(tools.render, tools.jobPrompt())
 	browse, install, sdCard := tools.browsePane(deps), tools.installPane(deps), tools.sdCardPane(deps)
 	if runtime.GOOS == "linux" {
@@ -91,6 +89,7 @@ func (t *switchTools) update() {
 			t.snapshot = switchlink.Snapshot{}
 		}
 	}
+	t.installs.advance(t, t.deps)
 	for _, render := range t.render {
 		render(t.snapshot)
 	}
@@ -138,174 +137,6 @@ func (t *switchTools) close() {
 		t.session = nil
 		t.stop = nil
 	}
-}
-
-func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane, actions ...fyne.CanvasObject) fyne.CanvasObject {
-	addresses, _ := switchlink.LANAddresses()
-	address := widget.NewSelect(addresses, nil)
-	address.PlaceHolder = "IPv4 address"
-	if t.pairAddress == "" && len(addresses) > 0 {
-		t.pairAddress = addresses[0]
-	}
-	statusLabel := toolHeading("")
-	status, setStatus := newActivityStatus(statusLabel)
-	instructions := toolText("")
-	pairing := newPathLabel("")
-	code := newPathLabel("")
-	code.TextStyle.Bold = true
-	code.SizeName = theme.SizeNameSubHeadingText
-	startConnection := func(connect func() (*switchlink.Session, error), failure string) {
-		if err := t.start(connect, deps.updateUI); err != nil {
-			t.connectionErr = failure + " " + err.Error()
-			t.update()
-		}
-	}
-	wifi := widget.NewButton("Start Wi-Fi pairing", func() {
-		startConnection(func() (*switchlink.Session, error) { return switchlink.Start(address.Selected) },
-			"Could not start Wi-Fi pairing.")
-	})
-	usb := widget.NewButton("Connect USB", func() {
-		startConnection(switchlink.StartUSB, "Could not start USB connection.")
-	})
-	usb.Importance = widget.HighImportance
-	wifi.Importance = widget.HighImportance
-	mode := widget.NewRadioGroup([]string{"USB", "Wi-Fi"}, func(selected string) {
-		if t.connectMode != selected {
-			t.connectMode = selected
-			t.connectionErr = ""
-			t.update()
-		}
-	})
-	mode.Horizontal, mode.Required = true, true
-	address.OnChanged = func(ip string) {
-		if t.pairAddress != ip {
-			t.pairAddress = ip
-			t.connectionErr = ""
-			t.update()
-		}
-	}
-
-	stop := widget.NewButton("Disconnect", func() {
-		t.close()
-		t.update()
-	})
-	save := widget.NewButton("Save Switch app…", func() {
-		deps.saveFile("Save the NXKit Switch app", switchlink.CompanionFilename,
-			[]nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
-				if err := os.WriteFile(path, companionNRO, 0644); err != nil {
-					showError(err)
-				}
-			})
-	})
-	copyAddress := widget.NewButtonWithIcon("Copy address", theme.ContentCopyIcon(), func() {
-		if app := fyne.CurrentApp(); app != nil {
-			app.Clipboard().SetContent(t.snapshot.Address)
-		}
-	})
-	usbHelp := widget.NewButton("USB permissions…", showUSBAccessHelp)
-	copyDiagnostics := widget.NewButton("Copy diagnostics", func() {
-		if app := fyne.CurrentApp(); app != nil {
-			app.Clipboard().SetContent(t.snapshot.Diagnostics)
-		}
-	})
-	thisAddress := container.NewVBox(newSectionHeading("Manual address"), switchFieldAction(pairing, copyAddress))
-	thisCode := container.NewBorder(nil, nil, widget.NewLabel("Pairing code"), nil, code)
-	wifiControls := container.NewVBox(
-		widget.NewLabel("This computer’s local IP address"),
-		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), address, wifi),
-		toolText("Use the address on the same network as your Switch."),
-	)
-	usbControls := container.NewHBox(usb)
-	connectionOptions := container.New(layout.NewCustomPaddedVBoxLayout(switchControlRowGap),
-		mode, container.NewStack(usbControls, wifiControls))
-	controls := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), append([]fyne.CanvasObject{save, copyDiagnostics}, actions...)...)
-	header := switchFieldAction(newSectionHeading("Connection"), stop)
-	setToolVisible(save, len(companionNRO) > 0)
-
-	render := func(s switchlink.Snapshot) {
-		active := s.Transport != ""
-		usingWiFi := t.connectMode == "Wi-Fi"
-		layoutChanged := connectionOptions.Visible() == active || wifiControls.Visible() != usingWiFi
-		setToolVisible(connectionOptions, !active)
-		mode.SetSelected(t.connectMode)
-		if address.Selected != t.pairAddress {
-			address.SetSelected(t.pairAddress)
-		}
-		setToolVisible(usbControls, !usingWiFi)
-		setToolVisible(wifiControls, usingWiFi)
-		setToolEnabled(wifi, address.Selected != "")
-		setToolVisible(thisAddress, s.Address != "" && !s.Paired)
-		setToolVisible(thisCode, s.Transport == "Wi-Fi" && !s.Paired)
-		setToolVisible(stop, active)
-		setToolEnabled(stop, !s.Connected || !s.Job.Active())
-		setToolVisible(usbHelp, runtime.GOOS == "linux" && s.USBAccessDenied)
-		setToolVisible(copyDiagnostics, s.Diagnostics != "")
-		setToolVisible(controls, slices.ContainsFunc(controls.Objects, func(action fyne.CanvasObject) bool { return action.Visible() }))
-		setLabel(pairing, s.Address)
-		setLabel(code, s.PairCode)
-		message := ""
-		importance := widget.MediumImportance
-		switch {
-		case s.Connected:
-			message = "Switch connected over " + s.Transport
-			if s.Device.Firmware != "" {
-				message += " · Horizon " + s.Device.Firmware
-			}
-			if s.Device.Mode != "" {
-				message += " · " + s.Device.Mode + " mode"
-			}
-			importance = widget.SuccessImportance
-			setLabel(instructions, "")
-		case s.Transport == "USB":
-			message = s.USBIssue
-			if message == "" {
-				message = "Waiting for NXKit Companion over USB"
-			} else {
-				importance = widget.WarningImportance
-			}
-			if runtime.GOOS == "linux" && s.USBAccessDenied {
-				setLabel(instructions, "Check Linux USB permissions. NXKit will keep trying to connect.")
-			} else {
-				setLabel(instructions, "Connect a USB data cable and press Y in NXKit Companion.")
-			}
-		case s.Paired:
-			message = "Waiting for the Switch to respond"
-			importance = widget.WarningImportance
-			setLabel(instructions, "Keep NXKit Companion open. Start a new session to pair again.")
-		case active && s.DiscoveryName != "":
-			message = "Discoverable as " + s.DiscoveryName
-			setLabel(instructions, "Press A in NXKit Companion. Enter the four-digit code on your first connection.")
-		case active:
-			message = "Waiting for the Switch to pair"
-			setLabel(instructions, "Press X in NXKit Companion and enter the manual address. The four-digit code is needed once.")
-		default:
-			if usingWiFi && len(addresses) == 0 {
-				message = "Connect to a local network to start Wi-Fi pairing."
-				importance = widget.WarningImportance
-			}
-			if len(companionNRO) > 0 {
-				setLabel(instructions, "Save the Switch app (.nro) to the switch folder on the SD card, then open it from Homebrew Menu.")
-			} else {
-				setLabel(instructions, "Build the companion with just companion and place its NRO in the switch folder on the SD card.")
-			}
-		}
-		if !active && t.connectionErr != "" {
-			message, importance = t.connectionErr, widget.DangerImportance
-		}
-		if statusLabel.Importance != importance {
-			statusLabel.Importance = importance
-			statusLabel.Refresh()
-		}
-		statusChanged := setStatus(message, active && !s.Connected && s.USBIssue == "")
-		setToolVisible(instructions, instructions.Text != "")
-		if (layoutChanged || statusChanged) && pane.onLayout != nil {
-			pane.onLayout()
-		}
-	}
-	t.render = append(t.render, render)
-	render(t.snapshot)
-	return switchControlPanel(header, status, instructions, usbHelp,
-		connectionOptions, thisCode, thisAddress, controls)
 }
 
 func setLabel(label *widget.Label, text string) {
@@ -562,7 +393,7 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	feedback := t.addJobFeedback(pane, func(action string) bool {
 		return action == "delete" || action == "rollback" || action == "reset-version"
 	},
-		switchControlPanel(deletionProgress), func(s switchlink.Snapshot) {
+		deletionProgress, func(s switchlink.Snapshot) {
 			if s.Job.ID == 0 {
 				setDeletionProgress("", false)
 				return
@@ -585,10 +416,11 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 				pane.onLayout()
 			}
 		})
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), feedback, t.connection(deps, pane), browser)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), feedback, browser)
 	pane.toolDropTarget = newToolDropTarget(body, nil)
 	pane.refresh = func() { t.update() }
 	t.render = append(t.render, func(s switchlink.Snapshot) {
+		setToolVisible(browser, s.Connected)
 		setToolEnabled(search, s.Connected)
 		setToolEnabled(refresh, s.Connected && !s.CatalogPending && !s.Job.Active())
 		if revision != s.CatalogRevision {
@@ -620,177 +452,6 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 		if layoutChanged && pane.onLayout != nil {
 			pane.onLayout()
 		}
-	})
-	return pane
-}
-
-func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
-	pane := &fileToolPane{
-		title: "Install titles", description: "Stream NSP, NSZ, XCI, and XCZ packages to the connected Switch.",
-	}
-	var path string
-	selected := newPathLabel("No package selected")
-	feedback, setFeedback := newSwitchFeedback(pane)
-	connectionHint := toolText("Connect a Switch to install titles.")
-	connectionHint.Importance = widget.LowImportance
-	inspectionHint, setInspectionHint := newActivityStatus(toolText(""))
-	firmwareLabel := toolText("")
-	firmwareHint, setFirmwareHint := newActivityStatus(firmwareLabel)
-	var checked firmwareCheck
-	var checking, incompatible bool
-	var checkedKeys *keys.Keys
-	var cancel context.CancelFunc
-	check := func(input string) {
-		if cancel != nil {
-			cancel()
-		}
-		ctx, stop := context.WithCancel(context.Background())
-		cancel = stop
-		checking = true
-		keyset := packageKeys()
-		checkedKeys = keyset
-		go func() {
-			result := checkPackageFirmware(ctx, input, keyset)
-			deps.updateUI(func() {
-				if ctx.Err() == nil && path == input {
-					checked, checking = result, false
-					t.update()
-				}
-			})
-		}()
-	}
-	target := "sd"
-	selectTarget := func(value string) { target = value; t.update() }
-	sd := newSwitchDestination("SD card", func() { selectTarget("sd") })
-	internal := newSwitchDestination("Internal storage", func() { selectTarget("nand") })
-
-	pick := func(input string) {
-		if t.snapshot.Job.Active() {
-			setFeedback("Wait for the current Switch job to finish before choosing a package.")
-			return
-		}
-		if t.snapshot.Connected && t.snapshot.Device.Storage && t.session != nil {
-			if err := t.session.InspectPackage(input); err != nil {
-				setFeedback(err.Error())
-				return
-			}
-		} else {
-			pkg, err := switchlink.OpenPackage(input)
-			if err != nil {
-				setFeedback(err.Error())
-				return
-			}
-			pkg.Close()
-		}
-		path = input
-		check(path)
-		selected.SetText(input)
-		setFeedback("")
-		t.update()
-	}
-	choose := widget.NewButtonWithIcon("Choose package…", theme.FileIcon(), func() {
-		extensions := append(slices.Clone(switchlink.Extensions), ".00")
-		deps.chooseFile("Choose a Switch package", []nativeFileFilter{extensionFilter("Switch packages", extensions...)}, pick)
-	})
-	run := widget.NewButton("Install", func() {
-		if t.session == nil || path == "" || checking {
-			return
-		}
-		session, input, destination, checkResult := t.session, path, target, checked
-		install := func(confirmed string) {
-			if t.session != session || path != input || target != destination || checking || checked != checkResult {
-				return
-			}
-			if err := session.InstallWithFirmwareConfirmation(input, destination, confirmed); err != nil {
-				setFeedback(err.Error())
-				return
-			}
-			setFeedback("")
-			t.update()
-		}
-		if incompatible {
-			required := checked.required.String()
-			confirmFirmware(filepath.Base(input), required, t.snapshot.Device.Firmware, func(ok bool) {
-				if ok {
-					install(required)
-				}
-			})
-			return
-		}
-		install("")
-	})
-	run.Importance = widget.HighImportance
-	progress := t.jobFeedback(pane, false)
-	packageForm := switchControlPanel(
-		connectionHint,
-		switchPickerRow(choose, selected), firmwareHint,
-		newSectionHeading("Destination"), container.NewGridWithColumns(2,
-			container.New(layout.NewCustomPaddedLayout(0, 0, 0, controlGap-theme.Padding()), sd.content()), internal.content()),
-		inspectionHint, feedback, widget.NewSeparator(), switchWorkflowFooter(run),
-	)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress, t.connection(deps, pane), packageForm)
-	pane.toolDropTarget = newToolDropTarget(body, pick)
-	pane.onInvalid = setFeedback
-	pane.refresh = func() { t.update() }
-	t.render = append(t.render, func(s switchlink.Snapshot) {
-		ready := s.Connected && !s.Job.Active()
-		setToolVisible(connectionHint, !s.Connected)
-		setSwitchLabelsEnabled(s.Connected, selected)
-		setToolEnabled(choose, ready)
-		if path != "" && checkedKeys != packageKeys() {
-			check(path)
-		}
-		firmwareMessage := ""
-		incompatible = false
-		if path != "" {
-			if checking {
-				firmwareMessage = "Checking firmware requirements…"
-			} else {
-				firmwareMessage, incompatible = checked.status(s.Device.Firmware)
-			}
-		}
-		importance := widget.MediumImportance
-		if incompatible || (!checking && checked.incomplete) {
-			importance = widget.WarningImportance
-		}
-		if firmwareLabel.Importance != importance {
-			firmwareLabel.Importance = importance
-			firmwareLabel.Refresh()
-		}
-		if setFirmwareHint(firmwareMessage, checking && path != "") && pane.onLayout != nil {
-			pane.onLayout()
-		}
-		inspection := s.Inspection
-		message := ""
-		if ready && path != "" && s.Device.Storage && inspection.Revision == 0 && t.session != nil {
-			if err := t.session.InspectPackage(path); err != nil {
-				path = ""
-				setLabel(selected, "No package selected")
-				setFeedback(err.Error())
-			} else {
-				inspection.Pending = true
-			}
-		}
-		if s.Connected {
-			switch {
-			case !s.Device.Storage:
-				message = "Update the companion to check free space before installing."
-			case inspection.Pending:
-				message = "Checking how much space this package needs…"
-			case inspection.Warning != "" && path != "":
-				message = inspection.Warning + ". The Switch will check space during installation."
-			}
-		}
-		if setInspectionHint(message, s.Connected && s.Device.Storage && inspection.Pending) && pane.onLayout != nil {
-			pane.onLayout()
-		}
-		sd.render(s.Storage.SD, inspection.SD, target == "sd", ready, s.Connected)
-		internal.render(s.Storage.Internal, inspection.Internal, target == "nand", ready, s.Connected)
-		selectedSpace, selectedEstimate := s.Storage.SD, inspection.SD
-		if target == "nand" {
-			selectedSpace, selectedEstimate = s.Storage.Internal, inspection.Internal
-		}
-		setToolEnabled(run, ready && path != "" && !checking && !inspection.Pending && estimatedSpaceShortfall(selectedSpace, selectedEstimate) == 0)
 	})
 	return pane
 }

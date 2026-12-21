@@ -17,22 +17,6 @@ import (
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
 
-type switchDestination struct {
-	button *widget.Button
-	space  *widget.Label
-	status *widget.Label
-}
-
-func newSwitchDestination(name string, choose func()) switchDestination {
-	button := widget.NewButton(name, choose)
-	button.Alignment = widget.ButtonAlignLeading
-	return switchDestination{button: button, space: toolText("Free space unavailable"), status: toolText("")}
-}
-
-func (d switchDestination) content() fyne.CanvasObject {
-	return container.NewVBox(d.button, d.space, d.status)
-}
-
 func estimatedSpaceShortfall(space switchlink.Space, estimate switchlink.SpaceEstimate) uint64 {
 	if space.Capacity > 0 && estimate.Known && estimate.Maximum > space.Free {
 		return estimate.Maximum - space.Free
@@ -40,50 +24,24 @@ func estimatedSpaceShortfall(space switchlink.Space, estimate switchlink.SpaceEs
 	return 0
 }
 
-func (d switchDestination) render(space switchlink.Space, estimate switchlink.SpaceEstimate, selected, ready, connected bool) {
-	name, status := "Free space unavailable", ""
-	if !connected {
-		name = "— free"
-	} else if space.Capacity > 0 {
-		name = progressBytes(space.Free) + " free"
+func installSpaceText(space switchlink.Space, estimate switchlink.SpaceEstimate, multiple bool) string {
+	if short := estimatedSpaceShortfall(space, estimate); short > 0 {
+		return fmt.Sprintf("Need up to %s more. Change storage or free up space.", progressBytes(short))
 	}
-	shortfall := uint64(0)
-	if connected {
-		shortfall = estimatedSpaceShortfall(space, estimate)
+	free := "Free space unavailable"
+	if space.Capacity > 0 {
+		free = progressBytes(space.Free) + " free"
 	}
-	importance := widget.MediumImportance
-	if shortfall > 0 {
-		importance = widget.DangerImportance
-		if estimate.Minimum > space.Free {
-			status = fmt.Sprintf("Not enough space · at least %s short", progressBytes(estimate.Minimum-space.Free))
-		} else {
-			status = "Estimated shortfall · " + progressBytes(shortfall)
-		}
-	} else if connected && estimate.Known {
-		switch {
-		case estimate.Maximum == 0:
-			status = "No new content to write"
-		default:
-			status = "Up to " + progressBytes(estimate.Maximum) + " to install"
-		}
+	if !estimate.Known {
+		return free
 	}
-	if d.status.Importance != importance {
-		d.status.Importance = importance
-		d.status.Refresh()
+	if estimate.Maximum == 0 {
+		return free + "  ·  No new content to write"
 	}
-	setLabel(d.status, status)
-	setToolVisible(d.status, status != "")
-	setLabel(d.space, name)
-	setSwitchLabelsEnabled(connected, d.space)
-	buttonImportance := widget.MediumImportance
-	if selected {
-		buttonImportance = widget.HighImportance
+	if multiple {
+		return free + "  ·  First file needs up to " + progressBytes(estimate.Maximum)
 	}
-	if d.button.Importance != buttonImportance {
-		d.button.Importance = buttonImportance
-		d.button.Refresh()
-	}
-	setToolEnabled(d.button, ready && shortfall == 0)
+	return free + "  ·  Up to " + progressBytes(estimate.Maximum) + " needed"
 }
 
 func enterSDFolder(initial string, choose func(string)) {

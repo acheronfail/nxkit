@@ -5,23 +5,25 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
 
+func (pane *fileToolPane) setSwitchActivity(job *fileToolJob) {
+	if pane.job == nil && job == nil || pane.job != nil && job != nil &&
+		pane.job.phase == job.phase && pane.job.inputName == job.inputName && pane.job.progress == job.progress {
+		return
+	}
+	pane.job = job
+	if pane.onActivity != nil {
+		pane.onActivity()
+	}
+}
+
 func (t *switchTools) addJobFeedback(pane *fileToolPane, matches func(string) bool, progress *fyne.Container, updateProgress func(switchlink.Snapshot)) fyne.CanvasObject {
 	var shownID uint64
 	var dismissed bool
-	setActivity := func(job *fileToolJob) {
-		if pane.job == nil && job == nil || pane.job != nil && job != nil &&
-			pane.job.phase == job.phase && pane.job.inputName == job.inputName && pane.job.progress == job.progress {
-			return
-		}
-		pane.job = job
-		if pane.onActivity != nil {
-			pane.onActivity()
-		}
-	}
 	refreshLayout := func() {
 		if pane.onLayout != nil {
 			pane.onLayout()
@@ -33,7 +35,7 @@ func (t *switchTools) addJobFeedback(pane *fileToolPane, matches func(string) bo
 		dismissed = true
 		result.Hide()
 		feedback.Hide()
-		setActivity(nil)
+		pane.setSwitchActivity(nil)
 		refreshLayout()
 	})
 	progress.Hide()
@@ -67,9 +69,9 @@ func (t *switchTools) addJobFeedback(pane *fileToolPane, matches func(string) bo
 		setToolVisible(feedback, showProgress || showOutcome)
 		if showProgress || showOutcome {
 			message, phase, _ := switchJobState(job, s.Connected)
-			setActivity(&fileToolJob{phase: phase, inputName: job.Name, progress: message})
+			pane.setSwitchActivity(&fileToolJob{phase: phase, inputName: job.Name, progress: message})
 		} else {
-			setActivity(nil)
+			pane.setSwitchActivity(nil)
 		}
 		if newJob || progressChanged || outcomeChanged {
 			refreshLayout()
@@ -82,7 +84,16 @@ func (t *switchTools) addJobFeedback(pane *fileToolPane, matches func(string) bo
 }
 
 func newSwitchJobResult(onDismiss func()) (*fyne.Container, func(switchlink.Job)) {
-	panel, show := newToolResultCard(widget.NewButton("Dismiss", onDismiss))
+	dismiss := widget.NewButton("Dismiss", onDismiss)
+	dismiss.Importance = widget.LowImportance
+	icon := widget.NewIcon(nil)
+	heading := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	name := switchProgressLabel("")
+	detail := toolText("")
+	detail.Selectable = true
+	row := container.NewBorder(nil, nil, container.NewHBox(icon, heading), dismiss, name)
+	panel := container.NewVBox(row, detail)
+	panel.Hide()
 	return panel, func(job switchlink.Job) {
 		operation, title := switchJobResultTitles(job.Action)
 		switch job.State {
@@ -116,7 +127,22 @@ func newSwitchJobResult(onDismiss func()) (*fyne.Container, func(switchlink.Job)
 			message = strings.TrimSpace(rest)
 		}
 		_, phase, _ := switchJobState(job, false)
-		show(phase, title, job.Name, message)
+		color, symbol := theme.ColorNameSuccess, theme.ConfirmIcon()
+		switch phase {
+		case toolFailed:
+			color, symbol = theme.ColorNameError, theme.ErrorIcon()
+		case toolWarning:
+			color, symbol = theme.ColorNameWarning, theme.WarningIcon()
+		case toolCanceled:
+			color, symbol = theme.ColorNameWarning, theme.CancelIcon()
+		}
+		icon.SetResource(theme.NewColoredResource(symbol, color))
+		setLabel(heading, title)
+		setLabel(name, job.Name)
+		setLabel(detail, message)
+		setToolVisible(detail, message != "")
+		panel.Show()
+		panel.Refresh()
 	}
 }
 

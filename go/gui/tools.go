@@ -14,6 +14,7 @@ import (
 )
 
 type toolsTabDependencies struct {
+	choosePackages func(func([]string))
 	chooseFile     func(title string, filters []nativeFileFilter, onChosen func(string))
 	chooseFolder   func(title string, onChosen func(string))
 	saveFile       func(title, defaultName string, filters []nativeFileFilter, onChosen func(string))
@@ -29,15 +30,16 @@ type toolsTabDependencies struct {
 
 func defaultToolsTabDependencies() toolsTabDependencies {
 	return toolsTabDependencies{
-		chooseFile:   chooseNativeFile,
-		chooseFolder: chooseNativeDirectory,
-		saveFile:     saveNativeFile,
-		split:        tools.SplitWithResultContext,
-		merge:        tools.MergeWithProgressContext,
-		compress:     nsz.CompressNSPWithProgressContext,
-		decompress:   nsz.DecompressNSZWithProgressContext,
-		reveal:       revealPath,
-		updateUI:     fyne.Do,
+		chooseFile:     chooseNativeFile,
+		choosePackages: chooseNativePackages,
+		chooseFolder:   chooseNativeDirectory,
+		saveFile:       saveNativeFile,
+		split:          tools.SplitWithResultContext,
+		merge:          tools.MergeWithProgressContext,
+		compress:       nsz.CompressNSPWithProgressContext,
+		decompress:     nsz.DecompressNSZWithProgressContext,
+		reveal:         revealPath,
+		updateUI:       fyne.Do,
 	}
 }
 
@@ -79,7 +81,9 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 			singleToolItem(browse), singleToolItem(install), singleToolItem(sdCard), singleToolItem(live.savesPane(deps)),
 		}},
 	)
-	return toolsTab{content: workspace, switchBusy: func() bool { return live.session != nil && live.session.Snapshot().Job.Active() }, refreshKeys: func() {
+	return toolsTab{content: workspace, switchBusy: func() bool {
+		return live.installs.running || live.session != nil && live.session.Snapshot().Job.Active()
+	}, refreshKeys: func() {
 		for _, pane := range convert.panes {
 			pane.refresh()
 		}
@@ -90,6 +94,9 @@ func newToolsTab(deps toolsTabDependencies) toolsTab {
 			if pane.job.running() {
 				pane.job.cancel()
 			}
+		}
+		if live.installs.cancel != nil {
+			live.installs.cancel()
 		}
 		live.close()
 	}}

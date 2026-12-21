@@ -242,7 +242,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		exportFeedback, widget.NewSeparator(), switchWorkflowFooter(export))
 	restorePanel := switchControlPanel(newSectionHeading("Restore saves"), switchPickerRow(chooseBackup, fileName),
 		fileSummary, targetRow, restoreFeedback, widget.NewSeparator(), switchWorkflowFooter(restore))
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.saveJobFeedback(pane), t.connection(deps, pane), exportPanel, restorePanel)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), t.saveJobFeedback(pane), exportPanel, restorePanel)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setRestoreFeedback
 	pane.refresh = t.update
@@ -288,6 +288,8 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 			setLabel(titleName, name)
 			matches = updateSavePreview(matchCount, preview, filterSaveTitles(titleChoices, exportTitle, all))
 		}
+		setToolVisible(exportPanel, s.Connected)
+		setToolVisible(restorePanel, s.Connected && s.Device.SaveBackups)
 		available := s.Connected && s.Device.SaveBackups
 		ready := available && !s.Job.Active() && !s.Saves.Pending && s.Saves.Revision > 0 && s.Saves.Error == ""
 		message := ""
@@ -369,7 +371,7 @@ func (t *switchTools) saveJobFeedback(pane *fileToolPane) fyne.CanvasObject {
 	heading, name := switchProgressLabel(""), newPathLabel("")
 	meter := newSwitchProgressMeter("Backup data")
 	result := toolText("")
-	panel := switchControlPanel(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view, result)
+	panel := container.NewVBox(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view, result)
 	matches := func(action string) bool { return action == "save-export" || action == "save-restore" }
 	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job

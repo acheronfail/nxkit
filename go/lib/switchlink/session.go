@@ -702,7 +702,9 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if s.inspectPkg != nil && s.job.Action == "install" {
-			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1, Pending: true}
+			s.inspectPkg.Close()
+			s.inspectPkg = nil
+			s.inspection = PackageInspection{Revision: s.inspection.Revision + 1}
 		}
 		if s.job.Action == "delete" || s.job.Action == "rollback" || s.job.Action == "reset-version" || (s.job.Action == "install" && (state == "complete" || state == "partial")) {
 			s.catalogRequest++

@@ -97,28 +97,26 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 		t.Fatal("updating the bundled companion should not open a file picker")
 	}
 	tools, browse, install, copyFile := newSwitchTools(deps)
-	search := findTabEntry(t, browse.region, "Search name or title ID")
 	refresh := findVisibleButtonByText(t, browse.region, "Refresh")
-	choosePackage := findVisibleButtonByText(t, install.region, "Choose package…")
+	addFiles := findVisibleButtonByText(t, install.region, "Add files…")
 	chooseFile := findVisibleButtonByText(t, copyFile.region, "Choose file…")
 	chooseFolder := findVisibleButtonByText(t, copyFile.region, "Choose SD folder…")
-	update := findVisibleButtonByText(t, copyFile.region, "Update companion")
-	sd := findVisibleButtonByText(t, install.region, "SD card")
-	internal := findVisibleButtonByText(t, install.region, "Internal storage")
-
+	update := findButtonByText(t, copyFile.region, "Update companion")
+	require.False(t, update.Visible())
 	checkDisabled := func(controls ...fyne.Disableable) {
 		for _, control := range controls {
 			require.True(t, control.Disabled())
 		}
 	}
-	checkDisabled(search, refresh, choosePackage, chooseFile, update, chooseFolder, sd, internal)
-	requireTabLabel(t, browse.region, "Connect a Switch to browse installed titles.")
-	requireTabLabel(t, install.region, "Connect a Switch to install titles.")
+	checkDisabled(refresh, chooseFile, update, chooseFolder)
+	require.False(t, addFiles.Disabled(), "files can be selected before connecting")
+	require.NotNil(t, findVisibleButtonByText(t, browse.region, "Connect USB"))
+	requireTabLabel(t, install.region, "Drop files here")
 	requireTabLabel(t, copyFile.region, "Connect a Switch to access its SD card.")
 	install.drop("example.nsz")
 	copyFile.drop("example.nro")
-	requireTabLabel(t, install.region, "No package selected")
-	requireTabLabel(t, copyFile.region, "No file or folder selected")
+	require.Empty(t, tools.installs.files)
+	requireTabLabelContaining(t, install.region, "example.nsz")
 	require.False(t, findVisibleButtonByText(t, install.region, "Connect USB").Disabled())
 
 	s := switchlink.Snapshot{Transport: "Wi-Fi", Paired: true, Connected: true}
@@ -129,14 +127,16 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 		}
 	}
 	render()
+	search := findTabEntry(t, browse.region, "Search name or title ID")
 	require.False(t, search.Disabled())
 	require.False(t, refresh.Disabled())
-	require.False(t, choosePackage.Disabled())
+	require.False(t, addFiles.Disabled())
 	checkDisabled(chooseFile, update, chooseFolder)
 	requireTabLabel(t, copyFile.region, "Use NXKit Companion 1.4 or newer to copy files to the SD card.")
 
 	s.Device.FileCopy = true
 	render()
+	requireTabLabel(t, copyFile.region, "No file or folder selected")
 	require.False(t, chooseFile.Disabled())
 	require.False(t, update.Disabled())
 	require.False(t, chooseFolder.Disabled())
@@ -152,15 +152,20 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 		SD:       switchlink.SpaceEstimate{Minimum: mib, Maximum: 20 * mib, Known: true},
 		Internal: switchlink.SpaceEstimate{Minimum: mib, Maximum: 20 * mib, Known: true}}
 	render()
-	require.True(t, sd.Disabled())
-	require.False(t, internal.Disabled())
-	requireTabLabel(t, install.region, "16.0 MiB free")
-	requireTabLabel(t, install.region, "32.0 MiB free")
-	requireTabLabel(t, install.region, "Estimated shortfall · 4.0 MiB")
+	tools.installs.files = []string{"demo.nsz"}
+	render()
+	run := findVisibleButtonByText(t, install.region, "Install")
+	require.True(t, run.Disabled())
+	requireTabLabelContaining(t, install.region, "Need up to 4.0 MiB more")
+	tools.installs.target = "nand"
+	render()
+	require.False(t, run.Disabled())
+	requireTabLabelContaining(t, install.region, "32.0 MiB free")
 
 	s.Connected = false
 	render()
-	checkDisabled(search, refresh, choosePackage, chooseFile, update, chooseFolder, sd, internal)
+	checkDisabled(search, refresh, chooseFile, update, chooseFolder)
+	require.False(t, addFiles.Disabled(), "files can be selected before connecting")
 }
 
 func TestInstallPackageSpaceCheckShowsActivityWhilePending(t *testing.T) {
@@ -186,7 +191,7 @@ func TestInstallPackageSpaceCheckShowsActivityWhilePending(t *testing.T) {
 			}
 		})
 		if want {
-			requireTabLabel(t, install.region, "Checking how much space this package needs…")
+			requireTabLabel(t, install.region, "Checking available space…")
 			require.Equal(t, 1, activities)
 		} else {
 			require.Zero(t, activities)

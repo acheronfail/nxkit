@@ -5,6 +5,7 @@ import "fyne.io/fyne/v2"
 type toolDropTarget struct {
 	region    fyne.CanvasObject
 	onDrop    func(string)
+	onFiles   func([]string)
 	onInvalid func(string)
 }
 
@@ -40,6 +41,20 @@ func handleToolDrop(position fyne.Position, uris []fyne.URI, targets []*toolDrop
 		}
 	}
 	if target == nil {
+		return
+	}
+	if len(uris) > 1 && target.onFiles != nil {
+		paths := make([]string, 0, len(uris))
+		for _, uri := range uris {
+			if uri == nil || uri.Scheme() != "file" {
+				if target.onInvalid != nil {
+					target.onInvalid("Drop local files or use the file picker.")
+				}
+				return
+			}
+			paths = append(paths, uri.Path())
+		}
+		target.onFiles(paths)
 		return
 	}
 	if len(uris) != 1 || uris[0] == nil {

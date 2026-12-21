@@ -103,3 +103,19 @@ func extensionFilter(name string, extensions ...string) nativeFileFilter {
 	}
 	return nativeFileFilter{name: name, extensions: cleaned}
 }
+
+// The single-file dialog used by the other tools has no multi-select API.
+func chooseNativePackages(onChosen func([]string)) {
+	runTask(func() {
+		paths, err := nativeOpenPackages()
+		fyne.Do(func() {
+			if err != nil {
+				showError(err)
+				return
+			}
+			if len(paths) > 0 {
+				onChosen(paths)
+			}
+		})
+	})
+}

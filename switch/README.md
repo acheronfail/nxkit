@@ -20,8 +20,10 @@ rollback failure handling on the desktop.
 
 ## Connect and use
 
-Put `nxkit-companion.nro` in the SD card's `switch` folder and open it from
-Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
+Open **Tools** in NXKit on the computer and choose any tool under **Connected
+Switch**. For first-time setup, choose **Save Companion…** and save
+`nxkit-companion.nro` in the SD card's `switch` folder. Open NXKit Companion
+from the Homebrew Menu on the Switch. All four desktop tools share the connection.
 
 - **USB** Select **USB** in NXKit, connect a data cable, choose **Connect USB**, and press
   **Y** in the companion. USB uses the cable for the entire session and needs
@@ -35,9 +37,20 @@ Homebrew Menu. Open **Tools → Connected Switch** in NXKit on the computer.
   address or press **A** to discover it again.
 
 With Companion 1.21 and an updated desktop app, press **B** while idle on
-the Switch or choose **Disconnect** on the computer to end the session on
+the Switch or choose **Details → Disconnect** on the computer to end the session on
 both devices. Over USB and Wi-Fi, the Switch normally checks for a desktop
 disconnect every half second. During a transfer, **B** still requests cancellation.
+
+### Update Companion
+
+When NXKit includes a newer version, **Update companion** appears beside the
+connected version in every Switch tool. Confirm the version to send over USB
+or Wi-Fi. The Switch verifies the file before replacing its NRO. Close and
+reopen Companion from Homebrew Menu to finish. If the versions already match,
+**Details** offers the option to reinstall. This menu also includes **Copy
+diagnostics** and the system version.
+
+### Manage installed titles
 
 Use **Browse installed titles** to view each title's HOME Menu icon and see its
 base software, updates, and DLC. With Companion 1.9 or later, select a title and
@@ -88,13 +101,21 @@ available, along with any launch check error.
 
 ### Install titles
 
-In **Install titles**,
-choose an NSP, NSZ, XCI, XCZ, or the first part of a split package, select a
-destination, and start the install. Companion 1.8 reports free space on both
-destinations. The preflight estimates space for missing content, including the
-reconstructed size of compressed files. NXKit disables a destination when that
-estimate exceeds its free space. The Switch checks the content required by the
-title metadata during installation.
+1. In **Install titles**, choose **Add files…** or drop one or more NSP, NSZ,
+   XCI or XCZ files. For a split package, select just the first part. You can
+   prepare the list before connecting.
+2. Check the order. Use **Up** to move a file earlier and **Remove** to take
+   it out of the list. Put a base game before its updates.
+3. Choose the storage destination and select **Install**. NXKit installs each
+   file in order. **Queue more…** appends files to an ongoing installation.
+   **Transfer details** shows the current file, speed and storage measurements.
+
+Companion 1.8 and later check available space before each file. The estimate
+applies to the next file and accounts for decompressed content. If a file
+won't fit, change the destination or free space. A failed or canceled install
+pauses the list. Check the result, then retry the file or remove it and start
+the remaining files. Completed files leave the list automatically. The list
+is kept in memory until you close NXKit.
 
 **Inspect package** shows the minimum Horizon version for readable games and
 updates. If a package requires newer firmware, **Install titles** shows both
@@ -125,7 +146,7 @@ bulk restore stops early, NXKit reports how many saves were already restored.
 Install the game on the target Switch if NXKit needs to create a missing save.
 The tool handles account and shared game saves in the NXKit backup format.
 
-### SD card and companion updates
+### SD card
 
 In **SD Card**, Companion 1.20 or later lets you browse the SD card over USB or
 Wi-Fi. Start in `/switch`, select a folder to open it, or use **Up** to move to
@@ -152,11 +173,6 @@ Companion 1.17 adjusts the size of Wi-Fi copy requests to the measured transfer
 rate and reports time spent waiting for data in **Copy diagnostics**.
 Companion 1.18 can fetch two Wi-Fi ranges at once for large copies. The copy
 diagnostics report how many range readers were used.
-
-Choose **Update companion** in the same tool to send the NXKit Companion NRO
-bundled with the desktop app over USB or Wi-Fi. The running app verifies the
-file before replacing its NRO. When the transfer completes, exit and reopen
-NXKit Companion from Homebrew Menu to use the update.
 
 ### Connection troubleshooting
 

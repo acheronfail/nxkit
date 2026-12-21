@@ -249,6 +249,12 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 			selectPane(choice, choice.pane)
 			dropOnChoice(choice, path)
 		})
+		if choice.pane.onFiles != nil {
+			target.onFiles = func(paths []string) {
+				selectPane(choice, choice.pane)
+				choice.pane.onFiles(paths)
+			}
+		}
 		target.onInvalid = func(message string) {
 			selectPane(choice, choice.pane)
 			if choice.pane.onInvalid != nil {
@@ -280,6 +286,7 @@ func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
 				handleToolDrop(position, uris, targets)
 				return
 			}
+			activeTarget.onFiles = selected.pane.onFiles
 			handleToolDrop(position, uris, []*toolDropTarget{activeTarget})
 		})
 	}

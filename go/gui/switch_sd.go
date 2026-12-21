@@ -87,31 +87,19 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 		t.update()
 	})
 	upload.Importance = widget.HighImportance
-	nro := companionNRO
-	update := widget.NewButton("Update companion", func() {
-		if t.session == nil {
-			return
-		}
-		if err := t.session.UpdateCompanionData(nro); err != nil {
-			showError(err)
-			return
-		}
-		setFeedback("")
-		t.update()
-	})
-	setToolVisible(update, len(nro) > 0)
-	progress := t.jobFeedback(pane, true)
+	progress := t.fileFeedback(pane)
 	localPicker := container.NewBorder(nil, nil, container.NewHBox(choose, chooseLocalFolder), nil, selected)
 	destination := container.NewBorder(nil, nil, widget.NewLabel("Destination"), nil, folderPath)
 	uploadForm := switchControlPanel(newSectionHeading("Copy to SD card"), destination, chooseFolder,
 		localPicker, archive, overwrite, feedback, widget.NewSeparator(), switchWorkflowFooter(upload))
 	browser := t.sdBrowser(pane, deps, &folder, setFolder)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress, t.connection(deps, pane, update),
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), progress,
 		connectionHint, browser, uploadForm)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setFeedback
 	pane.refresh = t.update
 	t.render = append(t.render, func(s switchlink.Snapshot) {
+		setToolVisible(uploadForm, s.Connected && s.Device.FileCopy)
 		available := s.Connected && s.Device.FileCopy
 		ready := available && !s.Job.Active()
 		message := ""
@@ -151,7 +139,6 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 			upload.SetText(uploadText)
 		}
 		setToolEnabled(upload, ready && path != "" && (!sourceIsFolder || s.Device.FolderCopy))
-		setToolEnabled(update, ready && len(nro) > 0)
 		if layoutChanged && pane.onLayout != nil {
 			pane.onLayout()
 		}

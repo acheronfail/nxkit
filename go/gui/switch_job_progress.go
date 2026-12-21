@@ -156,28 +156,19 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 	return "", toolComplete, widget.MediumImportance
 }
 
-func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.CanvasObject {
+func (t *switchTools) fileFeedback(pane *fileToolPane) fyne.CanvasObject {
 	cancel := widget.NewButton("Cancel", func() {
 		if t.session != nil {
 			t.session.Cancel()
 			t.update()
 		}
 	})
-	heading := "Install progress"
-	meterHeading, etaHeading := "Current file", "File ETA"
-	workHeading := "Processing"
-	if fileCopy {
-		heading = "File transfer"
-		meterHeading, etaHeading = "Transfer progress", "ETA"
-		workHeading = "SD write"
-	}
 	phaseLabel := switchProgressLabel("")
 	phaseLabel.TextStyle.Bold = true
 	phaseLabel.SizeName = theme.SizeNameSubHeadingText
 	jobName := newPathLabel(missingProgress)
 	currentFile := newPathLabel(missingProgress)
-	overall := newSwitchProgressMeter("Package content")
-	file := newSwitchProgressMeter(meterHeading, currentFile)
+	file := newSwitchProgressMeter("Transfer progress", currentFile)
 
 	metrics := container.NewGridWithColumns(2)
 	addMetric := func(name string) (*widget.Label, *widget.Label) {
@@ -192,62 +183,57 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		return caption, value
 	}
 	_, elapsed := addMetric("Elapsed")
-	_, eta := addMetric(etaHeading)
-	_, workRate := addMetric(workHeading)
+	_, eta := addMetric("ETA")
+	_, workRate := addMetric("SD write")
 	_, receiveRate := addMetric("Transfer")
 	_, received := addMetric("Received")
 	_, source := addMetric("Source size")
-	storage, free := addMetric("SD free")
+	_, free := addMetric("SD free")
 	_, capacity := addMetric("Capacity")
 
-	meters := container.New(layout.NewCustomPaddedVBoxLayout(controlGap))
-	if !fileCopy {
-		meters.Add(overall.view)
-	}
-	meters.Add(file.view)
-	transferPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(4),
-		switchFieldAction(container.NewVBox(newSectionHeading(heading), jobName), container.NewCenter(cancel)),
-		phaseLabel, meters, widget.NewSeparator(), metrics,
-	))
-	panel := transferPanel
-	var sdPanel *fyne.Container
-	var renderSD func(switchlink.Snapshot)
-	if fileCopy {
-		sdPanel, renderSD = t.sdFileProgress()
-		panel = container.NewStack(transferPanel, sdPanel)
-	}
-	matches := func(action string) bool {
-		if fileCopy {
-			return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "update" ||
-				action == "sd-download" || action == "sd-delete"
+	more := widget.NewButton("Transfer details", nil)
+	more.Importance = widget.LowImportance
+	metrics.Hide()
+	more.OnTapped = func() {
+		if metrics.Visible() {
+			metrics.Hide()
+			more.SetText("Transfer details")
+		} else {
+			metrics.Show()
+			more.SetText("Hide details")
 		}
-		return action == "install"
+		if pane.onLayout != nil {
+			pane.onLayout()
+		}
+	}
+	transferPanel := container.NewVBox(
+		switchFieldAction(jobName, container.NewHBox(more, cancel)), phaseLabel, file.view, metrics)
+	sdPanel, renderSD := t.sdFileProgress()
+	panel := container.NewStack(transferPanel, sdPanel)
+	matches := func(action string) bool {
+		return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "sd-download" || action == "sd-delete"
 	}
 	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job
-		if fileCopy {
-			sdAction := job.Action == "sd-download" || job.Action == "sd-delete"
-			layoutChanged := sdPanel.Visible() != sdAction
-			setToolVisible(sdPanel, sdAction)
-			setToolVisible(transferPanel, !sdAction)
-			if sdAction {
-				renderSD(s)
-			}
-			if layoutChanged && pane.onLayout != nil {
-				pane.onLayout()
-			}
-			if sdAction {
-				return
-			}
+		sdAction := job.Action == "sd-download" || job.Action == "sd-delete"
+		changed := sdPanel.Visible() != sdAction
+		setToolVisible(sdPanel, sdAction)
+		setToolVisible(transferPanel, !sdAction)
+		if sdAction {
+			renderSD(s)
+		}
+		if changed && pane.onLayout != nil {
+			pane.onLayout()
+		}
+		if sdAction {
+			return
 		}
 		if job.ID == 0 {
-			overall.update(0, 0, "", false)
 			file.update(0, 0, "", false)
 			return
 		}
 
-		finishing := job.Phase == "import-ticket" || job.Phase == "commit" ||
-			job.Phase == "save-file" || job.Phase == "save-folder" || job.Phase == "update-companion"
+		finishing := job.Phase == "save-file" || job.Phase == "save-folder"
 		setToolEnabled(cancel, s.Connected && !job.Canceling && !finishing)
 		message, _, importance := switchJobState(job, s.Connected)
 		setLabel(jobName, job.Name)
@@ -257,23 +243,16 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 		}
 		progress := job.Progress
 		name := progress.Item
-		if fileCopy && name == "" {
+		if name == "" {
 			name = job.Name
 		}
 		if name == "" {
 			name = missingProgress
 		}
 		setLabel(currentFile, name)
-		counts := ""
-		if progress.FilesTotal > 0 {
-			counts = fmt.Sprintf(" · %d / %d files", progress.FilesDone, progress.FilesTotal)
-		}
 		waiting := s.Connected && !job.Canceling
-		if !fileCopy {
-			overall.update(progress.ContentDone, progress.ContentTotal, counts, waiting && job.Total == 0)
-		}
 		written, total := job.Written, job.Total
-		file.update(written, total, "", fileCopy && waiting && !finishing)
+		file.update(written, total, "", waiting && !finishing)
 
 		timeText, etaText := missingProgress, missingProgress
 		workText, receiveRateText := missingProgress, missingProgress
@@ -287,7 +266,7 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 			}
 		}
 		if waiting && !finishing {
-			measured := fileCopy && progress.Reported && progress.Elapsed > 0
+			measured := progress.Reported && progress.Elapsed > 0
 			receiveRateText = progressRate(progress.ReceiveRate, measured)
 			if total > written {
 				workText = progressRate(progress.Rate, measured)
@@ -296,14 +275,9 @@ func (t *switchTools) jobFeedback(pane *fileToolPane, fileCopy bool) fyne.Canvas
 				}
 			}
 		}
-		if job.SourceSize > 0 || (fileCopy && progress.Reported) {
+		if job.SourceSize > 0 || progress.Reported {
 			sourceText = progressBytes(job.SourceSize)
 		}
-		freeLabel := "SD free"
-		if !fileCopy && job.Target == "nand" {
-			freeLabel = "NAND free"
-		}
-		setLabel(storage, freeLabel)
 		setLabel(elapsed, timeText)
 		setLabel(eta, etaText)
 		setLabel(workRate, workText)
@@ -324,7 +298,7 @@ func (t *switchTools) sdFileProgress() (*fyne.Container, func(switchlink.Snapsho
 			t.update()
 		}
 	})
-	panel := switchControlPanel(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view)
+	panel := container.NewVBox(switchFieldAction(container.NewVBox(heading, name), cancel), meter.view)
 	return panel, func(s switchlink.Snapshot) {
 		job := s.Job
 		label, _, importance := switchJobState(job, s.Connected)

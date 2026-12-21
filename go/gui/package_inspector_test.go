@@ -65,7 +65,7 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 	requireTabLabelContaining(t, content, "Whole-file SHA-256 matches demo.nsp")
 	test.Tap(findVisibleButtonByText(t, content, "Use in Install titles"))
 	requireTabLabel(t, content, "Connect a Switch to install titles.")
-	requireTabLabel(t, content, path)
+	requireTabLabel(t, content, filepath.Base(path))
 }
 
 func TestCartridgeToolCanSaveToAnotherFolder(t *testing.T) {

@@ -66,6 +66,17 @@ func (s *Session) InspectPackage(path string) error {
 	return nil
 }
 
+// ClearInspection releases the package and invalidates late inspection replies.
+func (s *Session) ClearInspection() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inspectPkg != nil {
+		s.inspectPkg.Close()
+		s.inspectPkg = nil
+		s.inspection = PackageInspection{Revision: s.inspection.Revision + 1}
+	}
+}
+
 func (s *Session) BrowseFolders(path string) error {
 	if !ValidSDFolder(path) {
 		return errors.New("invalid SD folder path")
