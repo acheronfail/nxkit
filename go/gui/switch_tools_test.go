@@ -478,6 +478,7 @@ func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
 		t.Skip("Linux udev instructions")
 	}
 	app := test.NewTempApp(t)
+	app.Settings().SetTheme(newNXKitTheme())
 	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
 	window := test.NewTempWindow(t, container.NewVScroll(browse.region))
 	window.Resize(fyne.NewSize(640, 540))
