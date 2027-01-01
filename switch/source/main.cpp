@@ -1461,7 +1461,10 @@ void injectFromSD(SessionUI& pad) {
             svcSleepThread(16000000);
         }
     }
-    while (!pad.canceled()) svcSleepThread(16000000);
+    while (!pad.canceled()) {
+        nxkit::pollRcmTrigger();
+        svcSleepThread(16000000);
+    }
 }
 
 void runCompanion(void* context) {
@@ -1472,6 +1475,7 @@ void runCompanion(void* context) {
         session.publish(ui::home(notice, notice == sessionEnded ? Tone::Normal : Tone::Warning));
         notice.clear();
         while (!session.stopping) {
+            nxkit::pollRcmTrigger();
             if (session.take(Action::Exit)) {
                 session.done = true;
                 return;

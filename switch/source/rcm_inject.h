@@ -10,5 +10,6 @@ struct InjectResult {
 };
 
 InjectResult injectRcmPayload(const std::string& path);
+void pollRcmTrigger();
 
 } // namespace nxkit

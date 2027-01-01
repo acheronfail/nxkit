@@ -10,7 +10,7 @@ endif()
 set(BRLS_RESOURCES_DIR "${CMAKE_BINARY_DIR}")
 set(BRLS_UNITY_BUILD ON)
 include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
-project(nxkit_companion VERSION 1.25 LANGUAGES C CXX)
+project(nxkit_companion VERSION 1.26 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 add_subdirectory(${BOREALIS_LIBRARY} borealis)
 
