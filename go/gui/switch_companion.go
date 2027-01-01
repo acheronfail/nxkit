@@ -136,14 +136,7 @@ func (t *switchTools) connectionControls(deps toolsTabDependencies, onLayout fun
 		t.close()
 		t.update()
 	})
-	save := widget.NewButton("Save Companion…", func() {
-		deps.saveFile("Save the NXKit Switch app", switchlink.CompanionFilename,
-			[]nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
-				if err := os.WriteFile(path, companionNRO, 0644); err != nil {
-					showError(err)
-				}
-			})
-	})
+	save := saveCompanionButton(deps)
 	copyAddress := widget.NewButtonWithIcon("Copy address", theme.ContentCopyIcon(), func() {
 		if app := fyne.CurrentApp(); app != nil {
 			app.Clipboard().SetContent(t.snapshot.Address)
@@ -348,4 +341,15 @@ func (t *switchTools) connectionControls(deps toolsTabDependencies, onLayout fun
 	t.render = append(t.render, render)
 	render(t.snapshot)
 	return panel
+}
+
+func saveCompanionButton(deps toolsTabDependencies) *widget.Button {
+	return widget.NewButton("Save Companion…", func() {
+		deps.saveFile("Save the NXKit Switch app", switchlink.CompanionFilename,
+			[]nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
+				if err := os.WriteFile(path, companionNRO, 0644); err != nil {
+					showError(err)
+				}
+			})
+	})
 }

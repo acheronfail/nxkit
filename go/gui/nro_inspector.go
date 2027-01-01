@@ -47,7 +47,7 @@ func newNROInspector(deps toolsTabDependencies) *fileToolPane {
 			v.refresh()
 		}
 	})
-	dropHint := toolHeading("Drop an NRO here")
+	dropHint := fileDropCue("Drop an NRO here")
 	icon := canvas.NewImageFromImage(nil)
 	icon.FillMode = canvas.ImageFillContain
 	iconBox := container.NewGridWrap(fyne.NewSquareSize(80), icon)
@@ -59,11 +59,11 @@ func newNROInspector(deps toolsTabDependencies) *fileToolPane {
 		widget.NewLabel("Version"), version,
 		widget.NewLabel("RomFS"), romSize,
 	)
-	details := container.NewVBox(newSectionHeading("App details"),
+	details := container.NewVBox(subtleRule(), newSectionHeading("App details"),
 		container.NewBorder(nil, nil, iconBox, nil, fileDetails), source)
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), v.browse, v.forwarder)
 	v.summary = newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		dropHint, container.NewHBox(v.choose), details, actions))
+		dropHint, filePickerButtons(v.choose), details, actions))
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), status, v.summary, v.browserSlot)
 	v.pane.toolDropTarget = newToolDropTarget(body, v.pick)
 	v.pane.onInvalid = func(message string) {

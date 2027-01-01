@@ -94,9 +94,11 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 	remove.Importance = widget.LowImportance
 	files := toolHeading("")
 	pane.action = choose
-	hint := toolText("NSP, NSZ, XCI or XCZ. For split files, add the first part.")
+	hint := toolText("Add NSP, NSZ, XCI or XCZ files in install order.\nFor split files, add only the first part.")
+	hint.Alignment = fyne.TextAlignCenter
 	hint.Importance = widget.LowImportance
-	header := container.NewVBox(files, hint, subtleRule())
+	empty := newSectionPanel(container.NewVBox(fileDropCue("Drop files here"), hint))
+	header := container.NewVBox(files, subtleRule())
 	artwork := map[*canvas.Image]string{}
 	var catalogRev, artworkRev uint64
 
@@ -162,7 +164,7 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 	slot.SetMinSize(fyne.NewSize(136, 38))
 	meter := container.New(layout.NewCustomPaddedLayout(0, 0, 12, 12), container.NewVBox(layout.NewSpacer(), storage, layout.NewSpacer()))
 	footer := container.NewVBox(subtleRule(), container.NewBorder(nil, nil, destinationRow, container.NewStack(slot, run, cancel), meter), note)
-	form := container.NewVBox(header, feedback, currentRow, progress, waiting)
+	form := container.NewVBox(empty, header, feedback, currentRow, progress, waiting)
 	queue := container.NewVScroll(form)
 	pane.viewport = queue
 	connect := widget.NewButton("Connect…", func() { t.showConnection() })
@@ -214,7 +216,7 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 		if choose.Text != label {
 			choose.SetText(label)
 		}
-		heading := "Drop files here"
+		heading := ""
 		name := ""
 		if hasFile {
 			name = filepath.Base(q.head())
@@ -260,8 +262,9 @@ func (t *switchTools) installPane(deps toolsTabDependencies) *fileToolPane {
 		}
 		display, _, _ := installLabels(name)
 		setLabel(current, display)
-		setToolVisible(hint, !hasFile && !done)
-		if !hasFile && s.Connected {
+		setToolVisible(empty, !hasFile && !done && !installing)
+		setToolVisible(header, !empty.Visible())
+		if !hasFile {
 			choose.Importance = widget.HighImportance
 		} else {
 			choose.Importance = widget.MediumImportance

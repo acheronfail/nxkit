@@ -553,7 +553,7 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		popup := window.Canvas().Overlays().Top().(*widget.PopUp)
 		require.NotNil(t, findVisibleButtonByText(t, popup.Content, "Connect USB"))
 		popup.Hide()
-		requireTabLabel(t, tab, "Connect a Switch to access its SD card.")
+		requireTabLabel(t, tab, "Open NXKit Companion on your Switch")
 	}
 }
 
@@ -585,23 +585,20 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	t.Cleanup(func() { mainWindow = originalWindow })
 	tap := func(label string) { test.Tap(findVisibleButtonByText(t, tab, label)) }
 	tap("Choose file…")
-	var format *widget.Accordion
-	var keep *widget.Check
+	var archive, keep *widget.Check
 	visitTabWidgets(tab, func(obj fyne.CanvasObject) {
-		switch obj := obj.(type) {
-		case *widget.Accordion:
-			format = obj
-		case *widget.Check:
-			if obj.Text == "Keep original file" {
-				keep = obj
+		if check, ok := obj.(*widget.Check); ok {
+			switch check.Text {
+			case "Keep original file":
+				keep = check
+			case "Save parts in a Switch archive folder":
+				archive = check
 			}
 		}
 	})
-	require.NotNil(t, format)
+	require.NotNil(t, archive)
 	require.NotNil(t, keep)
 	require.True(t, keep.Checked)
-	format.Open(0)
-	archive := format.Items[0].Detail.(*widget.Check)
 	archive.SetChecked(true)
 	requireTabLabel(t, tab, "00")
 	requireTabLabel(t, tab, folder)

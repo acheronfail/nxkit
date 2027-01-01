@@ -76,7 +76,7 @@ func saveProfileChoices(s switchlink.SaveInventory) (export, restore []saveChoic
 }
 
 func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
-	pane := &fileToolPane{title: "Save backups", description: "Export game saves to this computer or restore an NXKit backup to your Switch."}
+	pane := &fileToolPane{title: "Save backups", description: "Back up saves to your computer or restore them to your Switch."}
 	const all = switchlink.AllSaves
 	var activeSession *switchlink.Session
 	var archive switchlink.SaveBackup
@@ -241,11 +241,14 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 	})
 	restore.Importance = widget.HighImportance
 
+	titleRow := switchPickerRow(chooseTitle, titleName)
+	profileRow := container.NewBorder(nil, nil, widget.NewLabel("Users"), nil, profile)
 	exportPanel := switchControlPanel(switchFieldAction(newSectionHeading("Export saves"), refresh), availability,
-		container.NewBorder(nil, nil, widget.NewLabel("Users"), nil, profile), switchPickerRow(chooseTitle, titleName), selection,
+		profileRow, titleRow, selection,
 		exportFeedback, subtleRule(), switchWorkflowFooter(export))
+	restoreActions := container.NewVBox(subtleRule(), switchWorkflowFooter(restore))
 	restorePanel := switchControlPanel(newSectionHeading("Restore saves"), switchPickerRow(chooseBackup, fileName),
-		fileSummary, targetRow, restoreFeedback, subtleRule(), switchWorkflowFooter(restore))
+		fileSummary, targetRow, restoreFeedback, restoreActions)
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.saveJobFeedback(pane), exportPanel, restorePanel)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setRestoreFeedback
@@ -309,10 +312,16 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 			message = s.Saves.Error
 		}
 		layoutChanged := setAvailability(message, available && s.Saves.Pending && !s.Job.Active())
+		layoutChanged = saveVisibility(titleRow, len(titleChoices) > 1 || exportTitle != all) || layoutChanged
+		// With one profile and no shared saves, choosing it is equivalent to All.
+		layoutChanged = saveVisibility(profileRow, len(exportChoices) > 2 || exportProfile != all) || layoutChanged
+		layoutChanged = saveVisibility(restoreActions, entriesCount > 0) || layoutChanged
 		layoutChanged = saveVisibility(selection, ready) || layoutChanged || previewChanged
 		exportText := "Export all…"
 		if exportTitle != all {
 			exportText = "Export title…"
+		} else if len(titleChoices) == 1 {
+			exportText = "Export…"
 		}
 		if export.Text != exportText {
 			export.SetText(exportText)
@@ -334,7 +343,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		if checking {
 			summary = "Verifying backup…"
 		} else if entriesCount != 0 {
-			summary = saveCount(entriesCount) + " across " + saveTitleCount(titleCount)
+			summary = saveCount(entriesCount) + " across " + titleCountText(titleCount)
 		}
 		mappingErr := s.Saves.CheckRestoreProfiles(archive, target)
 		if ready && entriesCount > 0 && mappingErr != nil {

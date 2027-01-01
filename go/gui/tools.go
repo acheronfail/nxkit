@@ -130,7 +130,7 @@ func newSplitAndRejoinTool(deps toolsTabDependencies) toolsPickerItem {
 		},
 	}, fileToolSource{label: "first part", dropHint: "Drop the first part (00 or .00) or its folder", splitFolder: true}, deps)
 	return toolsPickerItem{
-		title: "Split & rejoin", description: toolText("Break a file into numbered parts or put the parts back together."),
+		title: "Split & rejoin", description: toolText("Split large files for FAT32 or rejoin numbered parts."),
 		panes: []*fileToolPane{split, merge}, modes: []string{"Split a file", "Rejoin parts"},
 	}
 }
@@ -172,7 +172,7 @@ func newPackageConversionTool(deps toolsTabDependencies) toolsPickerItem {
 		active.onInvalid("Choose an NSP, NSZ, XCI, or XCZ file, or the first part of a split XCI or XCZ.")
 	}
 	source := fileToolSource{
-		label: "package", dropHint: "Drop a package or split cartridge image here",
+		label: "package", dropHint: "Drop an NSP, NSZ, XCI or XCZ here",
 		filters:     []nativeFileFilter{extensionFilter("Switch packages and first parts", ".nsp", ".nsz", ".xci", ".xcz", ".00")},
 		splitFolder: true, route: route,
 	}

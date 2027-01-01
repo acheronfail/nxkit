@@ -81,7 +81,7 @@ func (title saveTitle) saveDetails() string {
 	return saveCount(len(owners)) + " · " + strings.Join(owners, ", ")
 }
 
-func saveTitleCount(count int) string {
+func titleCountText(count int) string {
 	if count == 1 {
 		return "1 title"
 	}
@@ -104,7 +104,7 @@ func (t *switchTools) updateSavePreview(summary *widget.Label, preview *fyne.Con
 	}
 	line := "No saves match this selection."
 	if count != 0 {
-		line = saveCount(count) + " across " + saveTitleCount(len(titles))
+		line = saveCount(count) + " across " + titleCountText(len(titles))
 		if len(users) == 1 {
 			line += " · 1 user"
 		} else if len(users) > 1 {

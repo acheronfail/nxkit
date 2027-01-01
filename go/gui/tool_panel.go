@@ -106,3 +106,16 @@ func (r *panelBackgroundRenderer) Objects() []fyne.CanvasObject {
 }
 
 func (*panelBackgroundRenderer) Destroy() {}
+
+// Keep the drop cue separate from the picker so it can disappear after selection.
+func fileDropCue(text string) fyne.CanvasObject {
+	label := toolHeading(text)
+	label.Alignment = fyne.TextAlignCenter
+	icon := container.NewCenter(container.NewGridWrap(fyne.NewSquareSize(32), widget.NewIcon(theme.UploadIcon())))
+	return container.New(layout.NewCustomPaddedLayout(12, 0, 0, 0), container.NewVBox(icon, label))
+}
+
+func filePickerButtons(buttons ...fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(layout.NewCustomPaddedLayout(0, 4, 0, 0), container.NewCenter(
+		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), buttons...)))
+}

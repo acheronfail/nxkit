@@ -41,7 +41,10 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, content, "NSP")
 	requireTabLabel(t, content, "2 of 2 entries")
-	findTabEntry(t, content, "Search entries").SetText("KEEP")
+	search := findTabEntry(t, content, "Search entries")
+	search.SetText("missing")
+	requireTabLabel(t, content, "No matches. Try another name or clear the search.")
+	search.SetText("KEEP")
 	requireTabLabel(t, content, "1 of 2 entries")
 	var list *widget.List
 	visitTabWidgets(content, func(object fyne.CanvasObject) {

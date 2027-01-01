@@ -46,7 +46,7 @@ func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), 
 		if state.KeysPath == "" {
 			status.SetText("No prod.keys configured")
 			path.Hide()
-			clearKeys.Disable()
+			clearKeys.Hide()
 			return
 		}
 		if state.keysDetected {
@@ -56,7 +56,7 @@ func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), 
 		}
 		path.SetText(state.KeysPath)
 		path.Show()
-		clearKeys.Enable()
+		clearKeys.Show()
 	}
 
 	chooseKeys := widget.NewButtonWithIcon("Choose prod.keys…", theme.FileIcon(), func() {
@@ -93,12 +93,13 @@ func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), 
 	refreshStatus()
 
 	description := widget.NewLabel("Used to create NSP forwarders, compress NSP packages, and read encrypted NAND partitions.")
+	description.Importance = widget.LowImportance
 	description.Wrapping = fyne.TextWrapWord
 	searchLocations := newWrappingPathLabel(strings.Join(state.ProdKeysSearchPaths, "\n"))
 	locations := widget.NewAccordion(widget.NewAccordionItem("Default search locations", searchLocations))
 	if len(state.ProdKeysSearchPaths) == 0 {
 		locations.Hide()
-		reloadKeys.Disable()
+		reloadKeys.Hide()
 	}
 
 	versionLabelStyle := widget.RichTextStyle{
@@ -108,15 +109,15 @@ func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), 
 		Inline:    true,
 	}
 	versionNumberStyle := versionLabelStyle
-	versionNumberStyle.ColorName = theme.ColorNameError
+	versionNumberStyle.ColorName = sectionHeadingColor
 	version := widget.NewRichText(
 		&widget.TextSegment{Text: "version ", Style: versionLabelStyle},
 		&widget.TextSegment{Text: packageVersion, Style: versionNumberStyle},
 	)
 
 	keysPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		newSectionHeading("Prod keys"),
-		switchFieldAction(container.NewVBox(status, path), chooseKeys), description, subtleRule(), container.NewHBox(reloadKeys, clearKeys),
+		newSectionHeading("prod.keys"),
+		switchFieldAction(container.NewVBox(status, path), container.NewCenter(chooseKeys)), description, subtleRule(), container.NewHBox(reloadKeys, clearKeys),
 		feedback, locations,
 	))
 	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), keysPanel)
@@ -125,7 +126,7 @@ func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), 
 	}
 	if open != nil {
 		companion := container.NewVBox(newSectionHeading("Switch companion"), toolText("Connect to check the installed version and update the Switch app."))
-		content.Add(newSectionPanel(switchFieldAction(companion, widget.NewButton("Connection…", open))))
+		content.Add(newSectionPanel(switchFieldAction(companion, container.NewCenter(widget.NewButton("Connection…", open)))))
 	}
 	footer := container.NewHBox(layout.NewSpacer(), version)
 

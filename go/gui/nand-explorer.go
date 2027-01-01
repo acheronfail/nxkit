@@ -245,12 +245,12 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			setToolEnabled(openForEditing, !operationRunning)
 		}
 		startPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-			toolHeading("Drop a dump here to open it read-only"),
-			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), openReadOnly, openForEditing),
+			fileDropCue("Drop a dump here to open it read-only"),
+			filePickerButtons(openReadOnly, openForEditing),
 		))
 		setPage(container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
 			widget.NewRichText(newPageTitleSegment("Open a NAND dump")),
-			toolText("For split dumps, keep the parts together and choose the first file (00 or .00)."),
+			toolText("For split dumps, choose the first part (00 or .00). Keep all parts in one folder."),
 			startPanel, status,
 		))
 		updateControls()

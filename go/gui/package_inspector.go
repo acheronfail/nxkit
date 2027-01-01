@@ -48,7 +48,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	pane := v.pane
 	extensions := append(slices.Clone(switchlink.Extensions), ".00")
 	filters := []nativeFileFilter{extensionFilter("Switch packages or first parts", extensions...)}
-	source := newPathLabel("")
+	source := newWrappingPathLabel("")
 	sizes, titles, warnings := toolText(""), toolText(""), toolText("")
 	status, setStatus := newActivityStatus(toolText(""))
 	hashes, comparison := toolText(""), toolText("")
@@ -160,7 +160,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			}, nil
 		})
 	}
-	dropHint := toolHeading("Drop a package or split folder here")
+	dropHint := fileDropCue("Drop a package or split folder here")
 	choose := widget.NewButtonWithIcon("Choose package…", theme.FileIcon(), func() {
 		deps.chooseFile("Choose package…", filters, pick)
 	})
@@ -252,17 +252,17 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	reload := widget.NewButton("Reload title metadata", func() { pick(v.path) })
 	settings := widget.NewButton("Open Settings", deps.openSettings)
 	installButton.Importance = widget.HighImportance
-	header := container.NewVBox(switchFieldAction(container.NewVBox(source, sizes), installButton), titles, warnings)
+	header := container.NewVBox(switchFieldAction(container.NewVBox(source, sizes), container.NewCenter(installButton)), titles, warnings)
 	browser := newSectionPanel(container.NewVBox(
-		container.NewBorder(nil, nil, v.partitions, nil, v.search), v.count, list, save,
+		container.NewBorder(nil, nil, v.partitions, nil, v.search), switchFieldAction(v.count, save), list,
 	))
 	verification := newSectionPanel(container.NewVBox(
 		container.NewGridWithColumns(2, verify, compare), hashes, comparison,
 	))
 	details := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), newSectionPanel(container.NewVBox(header, reload, settings)), browser, verification)
-	body := container.NewVBox(
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
 		newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint,
-			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose, folder), status, cancel)), details,
+			filePickerButtons(choose, folder), status, cancel)), details,
 	)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = func(text string) {
@@ -299,6 +299,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		setToolEnabled(reload, !busy)
 		setToolEnabled(v.partitions, !busy)
 		setToolEnabled(v.search, !busy)
+		setToolVisible(save, v.selected >= 0 && deps.saveFile != nil)
 		setToolEnabled(save, !busy && v.selected >= 0 && deps.saveFile != nil)
 		setToolEnabled(verify, !busy)
 		setToolEnabled(compare, !busy)
@@ -331,7 +332,14 @@ func (v *packageInspector) filter() {
 		}
 	}
 	v.listHeight.SetMinSize(fyne.NewSize(0, float32(min(len(v.visible), 6))*(fileRowHeight+theme.Padding())))
-	v.count.SetText(fmt.Sprintf("%d of %d entries", len(v.visible), len(v.image.Entries)))
+	switch {
+	case len(v.visible) == 0 && query != "":
+		v.count.SetText("No matches. Try another name or clear the search.")
+	case len(v.visible) == 0:
+		v.count.SetText("No entries in this selection.")
+	default:
+		v.count.SetText(fmt.Sprintf("%d of %d entries", len(v.visible), len(v.image.Entries)))
+	}
 	v.list.Refresh()
 	v.list.ScrollToTop()
 	v.pane.refresh()

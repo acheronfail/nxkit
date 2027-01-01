@@ -17,18 +17,18 @@ import (
 
 func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
-		title: "SD card", description: "Browse the Switch SD card, copy files, and delete files.",
+		title: "SD card", description: "Browse files and copy them between your Switch and computer.",
 	}
 	var path string
 	var sourceIsFolder bool
-	selected := newPathLabel("No file or folder selected")
+	selected := newWrappingPathLabel("")
 	feedback, setFeedback := newSwitchFeedback(pane)
 	connectionHint := toolText("")
 	connectionHint.Importance = widget.LowImportance
 	archive := widget.NewCheck("Set archive bit for numbered parts", nil)
 	overwrite := widget.NewCheck("Overwrite existing file", nil)
 	folder := "switch"
-	folderPath := newPathLabel("/" + folder)
+	folderPath := newWrappingPathLabel("/" + folder)
 	setFolder := func(path string) {
 		folder = path
 		overwrite.SetChecked(false)
@@ -65,7 +65,7 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	chooseLocalFolder := widget.NewButtonWithIcon("Choose folder…", theme.FolderOpenIcon(), func() {
 		deps.chooseFolder("Choose a folder to copy", pick)
 	})
-	setToolVisible(chooseLocalFolder, deps.chooseFolder != nil)
+
 	upload := widget.NewButton("Copy file", func() {
 		if t.session == nil || path == "" {
 			return
@@ -88,10 +88,11 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	})
 	upload.Importance = widget.HighImportance
 	progress := t.fileFeedback(pane)
-	localPicker := container.NewBorder(nil, nil, container.NewHBox(choose, chooseLocalFolder), nil, selected)
+	localPicker := container.NewVBox(container.NewHBox(choose, chooseLocalFolder), selected)
 	destination := container.NewBorder(nil, nil, widget.NewLabel("Destination"), nil, folderPath)
+	uploadActions := container.NewVBox(subtleRule(), switchWorkflowFooter(upload))
 	uploadForm := switchControlPanel(newSectionHeading("Copy to SD card"), destination, chooseFolder,
-		localPicker, archive, overwrite, feedback, subtleRule(), switchWorkflowFooter(upload))
+		localPicker, archive, overwrite, feedback, uploadActions)
 	browser := t.sdBrowser(pane, deps, &folder, setFolder)
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress,
 		connectionHint, browser, uploadForm)
@@ -99,16 +100,14 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	pane.onInvalid = setFeedback
 	pane.refresh = t.update
 	t.render = append(t.render, func(s switchlink.Snapshot) {
-		setToolVisible(uploadForm, s.Connected && s.Device.FileCopy)
 		available := s.Connected && s.Device.FileCopy
+		setToolVisible(uploadForm, available)
 		ready := available && !s.Job.Active()
 		message := ""
 		switch {
-		case !s.Connected:
-			message = "Connect a Switch to access its SD card."
-		case !available:
+		case s.Connected && !available:
 			message = "Use NXKit Companion 1.4 or newer to copy files to the SD card."
-		case !s.Device.SDFiles:
+		case s.Connected && !s.Device.SDFiles:
 			message = "Update to NXKit Companion 1.20 or newer to browse, download, and delete SD files."
 		}
 		layoutChanged := connectionHint.Text != message || browser.Visible() != (s.Connected && s.Device.SDFiles)
@@ -117,7 +116,13 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 		setToolVisible(browser, s.Connected && s.Device.SDFiles)
 		setToolVisible(chooseFolder, !s.Device.SDFiles)
 		setSwitchLabelsEnabled(available, selected, folderPath)
+		if selected.Visible() != (path != "") {
+			setToolVisible(selected, path != "")
+			setToolVisible(uploadActions, path != "")
+			layoutChanged = true
+		}
 		setToolEnabled(choose, ready)
+		setToolVisible(chooseLocalFolder, deps.chooseFolder != nil && s.Device.FolderCopy)
 		setToolEnabled(chooseLocalFolder, ready && s.Device.FolderCopy)
 		setToolEnabled(chooseFolder, ready)
 		showOverwrite := path != "" && !sourceIsFolder && s.Device.FileReplace
@@ -153,7 +158,7 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	var pending bool
 	var canSelect bool
 	needsListing := true
-	location := newPathLabel("")
+	location := newWrappingPathLabel("")
 	status, setStatus := newActivityStatus(toolText(""))
 	feedback, setFeedback := newSwitchFeedback(pane)
 	load := func(directory string) {
@@ -226,8 +231,15 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 		confirm.SetConfirmImportance(widget.DangerImportance)
 		confirm.Show()
 	})
-	remove.Importance = widget.DangerImportance
+	download.Importance = widget.HighImportance
+	remove.Importance = widget.LowImportance
+	fileActions := switchFooter(download, remove)
+	selectionHint := toolText("Select a file to copy it to your computer or delete it.")
+	selectionHint.Importance = widget.LowImportance
+	selection := container.NewStack(fileActions, selectionHint)
 	updateSelection := func() {
+		setToolVisible(fileActions, selected != "")
+		setToolVisible(selectionHint, selected == "" && len(entries) > 0 && canSelect)
 		setToolEnabled(download, canSelect && selected != "")
 		setToolEnabled(remove, canSelect && selected != "")
 	}
@@ -275,7 +287,7 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	space.SetMinSize(fyne.NewSize(1, 162))
 	navigation := container.NewHBox(up, refresh, enter)
 	panel := switchControlPanel(switchFieldAction(newSectionHeading("SD card contents"), navigation),
-		location, status, container.NewStack(space, list), feedback, switchFooter(download, remove))
+		location, status, container.NewStack(space, list), feedback, selection)
 
 	t.render = append(t.render, func(s switchlink.Snapshot) {
 		available := s.Connected && s.Device.SDFiles

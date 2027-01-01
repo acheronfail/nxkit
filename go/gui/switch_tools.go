@@ -339,27 +339,55 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 
 	search := widget.NewEntry()
 	search.SetPlaceHolder("Search name or title ID")
+	catalogStatus := toolText("")
+	catalog, setCatalog := newActivityStatus(catalogStatus)
+	updateCatalog := func(s switchlink.Snapshot) bool {
+		message := fmt.Sprintf("%d installed titles", len(all))
+		switch {
+		case !s.Connected:
+			message = ""
+		case s.CatalogPending:
+			message = "Reading installed titles…"
+			if s.Job.Active() {
+				message = "Catalog refresh will run after the current operation."
+			}
+		case strings.TrimSpace(search.Text) != "":
+			message = fmt.Sprintf("%d of %s", len(filtered), titleCountText(len(all)))
+			if len(filtered) == 0 {
+				message = "No matches. Try another name or title ID."
+			}
+		case len(all) == 1:
+			message = "1 installed title"
+		}
+		if s.Connected && !s.CatalogPending && s.CatalogWarning != "" {
+			message += " · " + s.CatalogWarning
+		}
+		return setCatalog(message, s.Connected && s.CatalogPending && !s.Job.Active())
+	}
 	filter := func(query string) {
 		list.UnselectAll()
 		needle := strings.ToLower(strings.TrimSpace(query))
 		filtered = filtered[:0]
 		for _, title := range all {
-			if strings.Contains(strings.ToLower(title.Name), needle) || strings.Contains(title.ID, needle) {
+			if strings.Contains(strings.ToLower(title.Name), needle) || strings.Contains(strings.ToLower(title.ID), needle) {
 				filtered = append(filtered, title)
 			}
 		}
 		list.Refresh()
 		list.ScrollToTop()
 	}
-	search.OnChanged = filter
+	search.OnChanged = func(query string) {
+		filter(query)
+		if updateCatalog(t.snapshot) && pane.onLayout != nil {
+			pane.onLayout()
+		}
+	}
 	refresh := widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
 		if t.session != nil {
 			t.session.RefreshCatalog()
 			t.update()
 		}
 	})
-	catalogStatus := toolText("")
-	catalog, setCatalog := newActivityStatus(catalogStatus)
 	listSpace := canvas.NewRectangle(color.Transparent)
 	listSpace.SetMinSize(fyne.NewSize(1, 220))
 	listBody := container.NewStack(listSpace, list)
@@ -411,19 +439,10 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 			list.Refresh()
 		}
 		artworkRevision = s.ArtworkRevision
-		message := fmt.Sprintf("%d installed titles", len(all))
 		if !s.Connected {
-			message = "Connect a Switch to browse installed titles."
 			list.UnselectAll()
-		} else if s.CatalogPending {
-			message = "Reading installed titles…"
-			if s.Job.Active() {
-				message = "Catalog refresh will run after the current operation."
-			}
-		} else if s.CatalogWarning != "" {
-			message += " · " + s.CatalogWarning
 		}
-		layoutChanged := setCatalog(message, s.Connected && s.CatalogPending && !s.Job.Active())
+		layoutChanged := updateCatalog(s)
 		setSwitchLabelsEnabled(s.Connected, catalogStatus)
 		setToolVisible(listBody, s.Connected && revision != 0)
 		refreshSelection(s)

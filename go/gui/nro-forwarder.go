@@ -90,7 +90,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 	iconPlaceholder := container.NewCenter(widget.NewIcon(theme.FileImageIcon()))
 	iconPreviewBox := container.NewGridWrap(fyne.NewSquareSize(forwarderPreviewSize),
 		container.NewStack(newPanelBorder(), iconPlaceholder, iconPreview))
-	iconSource := widget.NewLabel("Choose a local image or use the icon from an NRO file.")
+	iconSource := widget.NewLabel("Choose a PNG, JPEG or NRO file.")
 	iconSource.Wrapping = fyne.TextWrapWord
 
 	status, updateStatus := newActivityStatus(toolText(""))
@@ -116,7 +116,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 		iconPreview.Hide()
 		iconPlaceholder.Show()
 		iconSource.TextStyle.Monospace = false
-		iconSource.SetText("Choose a local image or use the icon from an NRO file.")
+		iconSource.SetText("Choose a PNG, JPEG or NRO file.")
 		clearIcon.Hide()
 		body.Refresh()
 	}
@@ -191,7 +191,59 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 	generate := widget.NewButton("Generate NSP…", nil)
 	generate.Importance = widget.HighImportance
 	keysAvailable := func() bool { return state.Keys != nil && state.KeysPath != "" }
-	refreshGenerate := func() { setToolEnabled(generate, !saving && keysAvailable()) }
+	reading := false
+	fill := widget.NewButtonWithIcon("Fill from NRO…", theme.FileApplicationIcon(), nil)
+	refreshGenerate := func() {
+		setToolEnabled(generate, !reading && !saving && keysAvailable())
+		setToolEnabled(fill, !reading && !saving)
+	}
+	fill.OnTapped = func() {
+		deps.chooseFile("Fill empty fields from an NRO", []nativeFileFilter{extensionFilter("Homebrew apps", ".nro")}, func(path string) {
+			if reading || saving {
+				return
+			}
+			reading = true
+			refreshGenerate()
+			updateStatus("Reading "+filepath.Base(path)+"…", true)
+			body.Refresh()
+			runTask(func() {
+				info, err := inspectNRO(path)
+				deps.updateUI(func() {
+					reading = false
+					refreshGenerate()
+					if err != nil {
+						setStatus("Couldn’t read the NRO. " + err.Error())
+						return
+					}
+					// Keep edits made before or during the read, including the SD path.
+					changed := false
+					if title.Text == "" && info.title != "" {
+						title.SetText(info.title)
+						changed = true
+					}
+					if publisher.Text == "" && info.author != "" {
+						publisher.SetText(info.author)
+						changed = true
+					}
+					if localIcon == nil && info.icon != nil {
+						setIcon(info.icon, filepath.Base(path))
+						changed = true
+					}
+					switch {
+					case !changed:
+						setStatus("No empty fields could be filled from this NRO.")
+					case nroPath.Text == "":
+						setStatus("Enter the NRO path on the Switch SD card.")
+						if c := fyne.CurrentApp().Driver().CanvasForObject(nroPath); c != nil {
+							c.Focus(nroPath)
+						}
+					default:
+						setStatus("Filled missing app details from " + filepath.Base(path) + ".")
+					}
+				})
+			})
+		})
+	}
 	keyMessage := widget.NewLabel("Choose prod.keys in Settings to generate an NSP.")
 	keyMessage.Wrapping = fyne.TextWrapWord
 	keyControls := fyne.CanvasObject(keyMessage)
@@ -356,12 +408,12 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 		romPathLabel, romPath,
 		widget.NewLabel("App ID"), container.NewBorder(nil, nil, nil, regenerate, id),
 	)
-	modeControls := container.New(layout.NewCustomPaddedHBoxLayout(controlGap),
+	modeControls := container.NewGridWithColumns(2,
 		container.NewStack(applicationSelection, applicationMode),
 		container.NewStack(retroArchSelection, retroArchMode),
 	)
 	details := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		newSectionHeading("Forwarder details"), modeControls, widget.NewSeparator(), form,
+		switchFieldAction(newSectionHeading("Forwarder details"), fill), modeControls, subtleRule(), form,
 	))
 	iconPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
 		newSectionHeading("Home menu icon"), iconForm,
@@ -371,7 +423,7 @@ func newForwarderTab(deps forwarderTabDependencies) forwarderTab {
 		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), generate, showOutput),
 	)
 	useNRO := func(info nroInspection) bool {
-		if saving {
+		if saving || reading {
 			return false
 		}
 		setMode(forwarderApplicationMode)

@@ -36,7 +36,7 @@ func TestSettingsKeySelectionAndDefaultSearch(t *testing.T) {
 	if version == nil || len(version.Segments) != 2 {
 		t.Fatal("Settings should show the two-part version label")
 	}
-	for i, name := range []fyne.ThemeColorName{theme.ColorNamePrimary, theme.ColorNameError} {
+	for i, name := range []fyne.ThemeColorName{theme.ColorNamePrimary, sectionHeadingColor} {
 		segment, ok := version.Segments[i].(*widget.TextSegment)
 		if !ok || segment.Style.ColorName != name || !segment.Style.TextStyle.Monospace {
 			t.Fatalf("version segment %d should use monospace and %s", i, name)
@@ -300,4 +300,33 @@ func findTabEntry(t *testing.T, root fyne.CanvasObject, placeholder string) *wid
 		t.Fatalf("visible entry %q not found", placeholder)
 	}
 	return found
+}
+
+func TestForwarderFillFromNROPreservesEdits(t *testing.T) {
+	useTabTestApp(t)
+	input := makeInspectableNRO(t)
+	updates := make(chan func(), 1)
+	tab := newForwarderTab(forwarderTabDependencies{
+		chooseFile: func(_ string, _ []nativeFileFilter, chosen func(string)) { chosen(input) },
+		updateUI:   func(fn func()) { updates <- fn },
+	})
+	fill := findVisibleButtonByText(t, tab.content, "Fill from NRO…")
+	title := findTabEntry(t, tab.content, "NX Shell")
+	publisher := findTabEntry(t, tab.content, "joel16")
+	path := findTabEntry(t, tab.content, "/switch/NX-Shell.nro")
+	path.SetText("/switch/app.nro")
+	test.Tap(fill)
+	title.SetText("Custom")
+	applyUIUpdate(t, updates)
+	if title.Text != "Custom" || publisher.Text != "Example Author" || path.Text != "/switch/app.nro" || fill.Disabled() {
+		t.Fatal("NRO import should fill only missing fields and allow a second import")
+	}
+	requireTabLabel(t, tab.content, filepath.Base(input))
+	input = filepath.Join(t.TempDir(), "missing.nro")
+	test.Tap(fill)
+	applyUIUpdate(t, updates)
+	requireTabLabelContaining(t, tab.content, "Couldn’t read the NRO")
+	if title.Text != "Custom" || publisher.Text != "Example Author" || fill.Disabled() {
+		t.Fatal("failed import lost existing edits")
+	}
 }

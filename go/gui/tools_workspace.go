@@ -54,24 +54,14 @@ func newToolsWorkspace(live *switchTools, items []toolsPickerItem, extra ...*con
 			body.Add(p.modes)
 		}
 		if item.title == "Installed titles" || item.title == "Save backups" || item.title == "SD card" {
-			connect := widget.NewButtonWithIcon("Connect…", theme.NavigateNextIcon(), func() { live.showConnection() })
-			connect.Importance = widget.HighImportance
-			hint := toolText("Open NXKit Companion on your Switch to use USB or Wi-Fi.")
-			offline := newSectionPanel(switchFieldAction(hint, connect))
-			body.Add(offline)
-			live.render = append(live.render, func(s switchlink.Snapshot) {
-				if s.Connected == offline.Visible() {
-					setToolVisible(offline, !s.Connected)
-					body.Refresh()
-				}
-			})
+			body.Add(live.connectionPrompt(body.Refresh))
 		}
 
 		title := widget.NewRichText(newPageTitleSegment(item.title))
 		var work fyne.CanvasObject
 		if p.active.viewport != nil {
 			p.scroll = p.active.viewport
-			work = container.NewBorder(switchFieldAction(title, p.active.action), nil, nil, nil, p.detail)
+			work = container.NewBorder(switchFieldAction(title, container.NewCenter(p.active.action)), nil, nil, nil, p.detail)
 		} else {
 			body.Add(p.detail)
 			p.scroll = container.NewVScroll(body)
@@ -331,4 +321,60 @@ func (toolsWorkAreaLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	offset := headerHeight + theme.Padding()
 	body.Move(fyne.NewPos(0, offset))
 	body.Resize(fyne.NewSize(size.Width, max(0, size.Height-offset)))
+}
+
+func (t *switchTools) connectionPrompt(refresh func()) fyne.CanvasObject {
+	const defaultTitle = "Open NXKit Companion on your Switch"
+	const defaultHint = "Then connect over USB or Wi-Fi."
+	hardware := canvas.NewImageFromResource(switchGraphic)
+	hardware.FillMode = canvas.ImageFillContain
+	icon := container.New(layout.NewCustomPaddedLayout(0, 0, 4, 8), container.NewCenter(container.NewGridWrap(fyne.NewSize(76, 42), hardware)))
+	connect := widget.NewButton("Connect…", func() { t.showConnection() })
+	connect.Importance = widget.HighImportance
+	heading := toolHeading(defaultTitle)
+	hint := toolText(defaultHint)
+	hint.Importance = widget.LowImportance
+	labels := container.NewThemeOverride(container.NewVBox(heading, hint), rowTextTheme{theme.Current()})
+	prompt := container.NewBorder(nil, nil, icon, container.NewCenter(connect), labels)
+	panel := container.New(layout.NewCustomPaddedVBoxLayout(controlGap), prompt)
+	var setup *fyne.Container
+	if len(companionNRO) > 0 && t.deps.saveFile != nil {
+		save := saveCompanionButton(t.deps)
+		setup = container.NewVBox(subtleRule(), switchFieldAction(toolText("First time? Save the app to the switch folder on your SD card."), container.NewCenter(save)))
+		panel.Add(setup)
+	}
+	offline := newSectionPanel(panel)
+	t.render = append(t.render, func(s switchlink.Snapshot) {
+		if offline.Visible() == s.Connected {
+			setToolVisible(offline, !s.Connected)
+			refresh()
+		}
+		if s.Connected {
+			return
+		}
+		title, detail, action := defaultTitle, defaultHint, "Connect…"
+		if s.Transport != "" {
+			action = "Details…"
+			switch {
+			case s.USBIssue != "":
+				title, detail = "USB connection issue", "Open connection details to troubleshoot."
+			case s.Transport == "USB":
+				title, detail = "Waiting for USB", "Connect your Switch and open NXKit Companion."
+			case s.Paired:
+				title, detail = "Reconnecting…", "Keep NXKit Companion open on your Switch."
+			default:
+				title, detail = "Pairing over Wi-Fi", "Open connection details for your pairing code."
+			}
+		}
+		if heading.Text != title {
+			setLabel(heading, title)
+			setLabel(hint, detail)
+			connect.SetText(action)
+			if setup != nil {
+				setToolVisible(setup, s.Transport == "")
+			}
+			refresh()
+		}
+	})
+	return offline
 }

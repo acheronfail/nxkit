@@ -105,7 +105,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 
 	input := newPathLabel("")
 	output := newPathLabel("")
-	folder := newPathLabel("")
+	folder := newWrappingPathLabel("")
 	folderLabel := widget.NewLabel("Save in")
 	status := toolHeading("")
 	message := toolText("")
@@ -134,13 +134,12 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		keepLabel = "Keep original parts"
 	}
 	archive := widget.NewCheck("Save parts in a Switch archive folder", nil)
-	format := widget.NewAccordion(widget.NewAccordionItem("Split format", archive))
-	format.Hidden = !tool.archive
+	archive.Hidden = !tool.archive
 	keep := widget.NewCheck(keepLabel, nil)
 	keep.SetChecked(true)
 	keep.Hidden = tool.inPlace == ""
 	originals := toolText(tool.inPlace)
-	controls := container.NewVBox(keep, format)
+	controls := container.NewVBox(keep, archive)
 	keyMessage := toolText("Compression requires prod.keys.")
 
 	run := widget.NewButton(tool.runText, nil)
@@ -159,7 +158,7 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	if tool.customDestination && deps.chooseFolder != nil {
 		changeDestination = widget.NewButton("Change output folder…", nil)
 		changeDestination.Importance = widget.LowImportance
-		folderField = container.NewBorder(nil, nil, nil, changeDestination, folder)
+		folderField = switchFieldAction(folder, container.NewCenter(changeDestination))
 	}
 	details := container.NewVBox(container.New(layout.NewFormLayout(),
 		widget.NewLabel("Input"), input,
@@ -169,14 +168,15 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 	if tool.outputNote != "" {
 		details.Add(toolText(tool.outputNote))
 	}
-	options := container.NewVBox(widget.NewSeparator(), controls, originals)
+	originals.Importance = widget.WarningImportance
+	options := container.NewVBox(subtleRule(), controls, originals)
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), run, stop, clear)
-	dropHint := toolHeading(source.dropHint)
+	dropHint := fileDropCue(source.dropHint)
 	chooseText := "Choose " + source.label + "…"
 	changeText := "Choose another " + source.label + "…"
 
 	var choose, chooseFolder *widget.Button
-	var picker *fyne.Container
+	var picker fyne.CanvasObject
 	var body *fyne.Container
 	var formOrder, feedbackOrder []fyne.CanvasObject
 	var keysHelp fyne.CanvasObject = keyMessage
@@ -319,12 +319,12 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		chooseInput = func(path string) { source.route(pane, path) }
 	}
 	choose = widget.NewButtonWithIcon(chooseText, theme.FileIcon(), func() { deps.chooseFile(chooseText, source.filters, chooseInput) })
-	picker = container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose)
+	buttons := []fyne.CanvasObject{choose}
 	if source.splitFolder && deps.chooseFolder != nil {
 		chooseFolder = widget.NewButtonWithIcon("Choose split folder…", theme.FolderOpenIcon(), func() {
 			deps.chooseFolder("Choose a folder containing 00", chooseInput)
 		})
-		picker.Add(chooseFolder)
+		buttons = append(buttons, chooseFolder)
 	}
 	if changeDestination != nil {
 		changeDestination.OnTapped = func() {
@@ -512,10 +512,11 @@ func newFileTool(tool fileTool, source fileToolSource, deps toolsTabDependencies
 		start()
 	}
 
-	inputContent := container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, picker, keysHelp)
+	picker = filePickerButtons(buttons...)
+	inputContent := container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint, details, picker, options, keysHelp)
 	inputPanel := newSectionPanel(inputContent)
-	formOrder = []fyne.CanvasObject{resultCard, inputPanel, options, message, actions}
-	feedbackOrder = []fyne.CanvasObject{resultCard, feedback, message, actions, inputPanel, options}
+	formOrder = []fyne.CanvasObject{resultCard, inputPanel, message, actions}
+	feedbackOrder = []fyne.CanvasObject{resultCard, feedback, message, actions, inputPanel}
 	body = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), formOrder...)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = func(text string) {

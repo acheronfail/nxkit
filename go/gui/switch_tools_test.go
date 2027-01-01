@@ -107,7 +107,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	require.False(t, addFiles.Disabled(), "files can be selected before connecting")
 	require.NotNil(t, findVisibleButtonByText(t, connection, "Connect USB"))
 	requireTabLabel(t, install.region, "Drop files here")
-	requireTabLabel(t, copyFile.region, "Connect a Switch to access its SD card.")
+	checkDisabled(findButtonByText(t, copyFile.region, "Copy file"))
 	install.drop("example.nsz")
 	copyFile.drop("example.nro")
 	require.Empty(t, tools.installs.files)
@@ -131,7 +131,7 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 
 	s.Device.FileCopy = true
 	render()
-	requireTabLabel(t, copyFile.region, "No file or folder selected")
+	require.True(t, findButtonByText(t, copyFile.region, "Copy file").Disabled())
 	require.False(t, chooseFile.Disabled())
 	require.False(t, update.Disabled())
 	require.False(t, chooseFolder.Disabled())
@@ -213,7 +213,7 @@ func TestSDCardSelectsUploadFoldersFromPickerAndDrop(t *testing.T) {
 		pick(folder)
 	}
 	tools, _, _, pane := newSwitchTools(deps)
-	choose := findVisibleButtonByText(t, pane.region, "Choose folder…")
+	choose := findButtonByText(t, pane.region, "Choose folder…")
 	findOverwrite := func() *widget.Check {
 		var overwrite *widget.Check
 		visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
@@ -234,10 +234,12 @@ func TestSDCardSelectsUploadFoldersFromPickerAndDrop(t *testing.T) {
 	render(device)
 	require.True(t, choose.Disabled())
 	pane.drop(folder)
-	requireTabLabel(t, pane.region, "No file or folder selected")
+	require.False(t, choose.Visible())
+	requireTabLabel(t, pane.region, "Use NXKit Companion 1.15 or newer to copy folders.")
 
 	device.FolderCopy = true
 	render(device)
+	require.True(t, choose.Visible())
 	require.False(t, choose.Disabled())
 	test.Tap(choose)
 	render(device)
@@ -277,8 +279,8 @@ func TestSDCardEnablesFileActionsForCurrentListing(t *testing.T) {
 		}
 	}
 	render()
-	download := findVisibleButtonByText(t, pane.region, "Copy to computer…")
-	remove := findVisibleButtonByText(t, pane.region, "Delete file…")
+	download := findButtonByText(t, pane.region, "Copy to computer…")
+	remove := findButtonByText(t, pane.region, "Delete file…")
 	var list *widget.List
 	visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
 		if browser, ok := object.(*widget.List); ok {
@@ -300,8 +302,16 @@ func TestSDCardEnablesFileActionsForCurrentListing(t *testing.T) {
 	}
 	list.Select(0)
 	checkDisabled(true)
+	requireTabLabel(t, pane.region, "Select a file to copy it to your computer or delete it.")
 	list.Select(1)
 	checkDisabled(false)
+	seen := false
+	visitTabWidgets(pane.region, func(o fyne.CanvasObject) {
+		if o == download {
+			seen = true
+		}
+	})
+	require.True(t, seen, "a selected file should expose the copy action")
 	s.Job = switchlink.Job{ID: 1, Action: "sd-delete", Name: "settings.ini", State: "running"}
 	render()
 	checkDisabled(true)
@@ -337,6 +347,15 @@ func TestBrowseInstalledTitlesShowsArtworkSlotAndGatesDeletion(t *testing.T) {
 		}
 	})
 	require.NotNil(t, list)
+	search := findTabEntry(t, browse.region, "Search name or title ID")
+	search.SetText("missing")
+	requireTabLabel(t, browse.region, "No matches. Try another name or title ID.")
+	require.Zero(t, list.Length())
+	search.SetText("fix")
+	requireTabLabel(t, browse.region, "1 of 1 title")
+	search.SetText("")
+	requireTabLabel(t, browse.region, "1 installed title")
+	require.Equal(t, 1, list.Length())
 	row := list.CreateItem().(*fyne.Container)
 	list.UpdateItem(0, row)
 	require.NotNil(t, row.Objects[0].(*canvas.Image).Resource)
@@ -389,7 +408,13 @@ func TestSaveBackupControlsFollowTheConnectedSwitch(t *testing.T) {
 	snapshot.Saves.Pending = false
 	snapshot.Saves.Entries = []switchlink.SaveEntry{{TitleID: "0100000000000001", ProfileID: switchlink.SharedSaveProfile}}
 	render(snapshot)
-	require.False(t, export.Disabled(), "a shared save is included in Export all")
+	require.False(t, export.Disabled(), "a shared save can be exported")
+	require.Equal(t, "Export…", export.Text)
+	visitTabWidgets(pane.region, func(obj fyne.CanvasObject) {
+		if button, ok := obj.(*widget.Button); ok {
+			require.NotContains(t, []string{"Choose title…", "Restore saves…"}, button.Text)
+		}
+	})
 	require.False(t, choose.Disabled())
 	require.True(t, restore.Disabled(), "restore requires a verified backup")
 
@@ -655,4 +680,34 @@ func TestConnectionAddressRecoveryAndBusyDisconnect(t *testing.T) {
 	s.Job.State = "complete"
 	render()
 	require.False(t, stop.Disabled())
+}
+
+func TestConnectionPromptFollowsSession(t *testing.T) {
+	useTabTestApp(t)
+	old := companionNRO
+	companionNRO = []byte("fixture")
+	t.Cleanup(func() { companionNRO = old })
+	opened := false
+	deps := defaultToolsTabDependencies()
+	saved := filepath.Join(t.TempDir(), "companion.nro")
+	deps.saveFile = func(_, name string, _ []nativeFileFilter, done func(string)) {
+		require.Equal(t, switchlink.CompanionFilename, name)
+		done(saved)
+	}
+	live := &switchTools{deps: deps, showConnection: func() { opened = true }}
+	panel := live.connectionPrompt(func() {})
+	test.Tap(findVisibleButtonByText(t, panel, "Save Companion…"))
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	require.Equal(t, companionNRO, data)
+	render := live.render[0]
+	render(switchlink.Snapshot{Transport: "USB"})
+	requireTabLabel(t, panel, "Waiting for USB")
+	test.Tap(findVisibleButtonByText(t, panel, "Details…"))
+	require.True(t, opened)
+	render(switchlink.Snapshot{Connected: true})
+	require.False(t, panel.Visible())
+	render(switchlink.Snapshot{})
+	require.True(t, panel.Visible())
+	requireTabLabel(t, panel, "Open NXKit Companion on your Switch")
 }
