@@ -185,8 +185,13 @@ On Windows, if libusb cannot open the device, use [Zadig](https://zadig.akeo.ie/
 to select WinUSB for the **NXKit Companion** interface while USB mode is active.
 
 On Linux, `libusb: bad access [code -3]` means NXKit lacks permission to open
-the companion's USB device. On desktops with systemd-logind, run these commands
-once to grant the active local user access to `057e:3000`:
+the companion's USB device. On desktops with systemd-logind, choose **Set up udev**
+in the USB permission dialog and approve the desktop authentication prompt.
+NXKit installs a rule for `057e:3000`, reloads udev and requests a device update.
+If you closed the dialog, open **USB permissions…** to try again.
+
+If pkexec or a desktop authentication agent is unavailable, run these commands
+once to grant the active local user access:
 
 ```sh
 sudo tee /etc/udev/rules.d/70-nxkit-companion.rules >/dev/null <<'EOF'

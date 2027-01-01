@@ -497,6 +497,7 @@ func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
 	denied := switchlink.Snapshot{Transport: "USB", USBIssue: "Access denied", USBAccessDenied: true}
 	render(denied)
 	popup := overlays.Top().(*widget.PopUp)
+	require.NotNil(t, findButtonByText(t, popup.Content, "Set up udev"))
 	test.Tap(findButtonByText(t, popup.Content, "Copy commands"))
 	require.Equal(t, usbAccessCommands, app.Clipboard().Content())
 	test.Tap(findButtonByText(t, popup.Content, "Close"))
