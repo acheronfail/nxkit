@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/google/gousb"
 )
@@ -59,9 +58,12 @@ func writeToDevice(dev *gousb.OutEndpoint, data []byte) (int, error) {
 		chunk := data[:dataToTransmit]
 		data = data[dataToTransmit:]
 
-		_, err := dev.Write(chunk)
+		n, err := dev.Write(chunk)
 		if err != nil {
 			return writeCount, err
+		}
+		if n != len(chunk) {
+			return writeCount, fmt.Errorf("short USB write: sent %d of %d bytes", n, len(chunk))
 		}
 		writeCount++
 	}
@@ -126,21 +128,7 @@ func injectPayload(dev *gousb.Device, payload []byte) error {
 
 	// Trigger vulnerability
 	fmt.Println("Triggering vulnerability...")
-
-	// set a timeout here, since the following control out request will never complete
-	// because the Switch doesn't respond to this packet after the payload is injected
-	dev.ControlTimeout = time.Millisecond
-
-	vulnerabilityLength := 0x7000
-	_, _ = dev.Control(
-		gousb.ControlIn|gousb.ControlInterface,
-		0x00,
-		0x00,
-		0x00,
-		make([]byte, vulnerabilityLength),
-	)
-
-	return nil
+	return triggerVulnerability(dev)
 }
 
 // TODO: don't leave devices open? open in inject?
