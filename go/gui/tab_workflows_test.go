@@ -87,22 +87,17 @@ func TestPayloadInjectorEmptyStateAndUSBStatus(t *testing.T) {
 	state.PayloadDirectory = t.TempDir()
 	var choices int
 	tab := newPayloadInjectorView(func(string, []nativeFileFilter, func(string)) { choices++ })
-	empty := findVisibleButtonByText(t, tab.content, "Add payload…")
-	test.Tap(empty)
+	add := findVisibleButtonByText(t, tab.content, "Add payload…")
+	test.Tap(add)
 	if choices != 1 {
 		t.Fatal("Add payload did not open the file picker")
 	}
-	if !findButtonByText(t, tab.content, "Open download page").Disabled() {
-		t.Fatal("download action enabled before a selection")
+	for _, source := range payloadSources {
+		requireTabLabel(t, tab.content, source.name)
 	}
-	visitTabWidgets(tab.content, func(object fyne.CanvasObject) {
-		if picker, ok := object.(*widget.Select); ok {
-			picker.SetSelected(payloadDownloadOptions[0].displayName)
-		}
-	})
-	if findButtonByText(t, tab.content, "Open download page").Disabled() {
-		t.Fatal("download action stayed disabled after a selection")
-	}
+	findVisibleButtonByText(t, tab.content, "Check versions")
+	findVisibleButtonByText(t, tab.content, "Download")
+	findVisibleButtonByText(t, tab.content, "Open post")
 
 	for _, status := range []string{
 		payloadConnectionText(false, nil),
@@ -121,8 +116,8 @@ func TestPayloadInjectorEmptyStateAndUSBStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	tab.reload()
-	if empty == findVisibleButtonByText(t, tab.content, "Add payload…") {
-		t.Fatal("empty-state button still in use with a populated list")
+	if add != findVisibleButtonByText(t, tab.content, "Add payload…") {
+		t.Fatal("Add payload button changed after populating the list")
 	}
 	if got := visibleButtonCountByText(tab.content, "Inject"); got != 2 {
 		t.Fatalf("visible Inject buttons = %d, want 2", got)

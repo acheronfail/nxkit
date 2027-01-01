@@ -32,20 +32,9 @@ var (
 	rcmHelpWindowsMarkdown string
 	//go:embed markdown/rcm-help.generic.md
 	rcmHelpGenericMarkdown string
-	//go:embed markdown/download-hekate.md
-	downloadHekateMarkdown string
-	//go:embed markdown/download-fusee.md
-	downloadFuseeMarkdown string
 	//go:embed markdown/download-dragonboot.md
 	downloadDragonBootMarkdown string
 )
-
-type payloadDownloadOption struct {
-	key         string
-	displayName string
-	link        string
-	markdown    string
-}
 
 type payloadInjectorTab struct {
 	content             fyne.CanvasObject
@@ -53,32 +42,6 @@ type payloadInjectorTab struct {
 	setConnectionStatus func(string, bool)
 	watchMu             sync.Mutex
 	watchStop           chan struct{}
-}
-
-var payloadDownloadOptions = []payloadDownloadOption{
-	{
-		key:         "hekate",
-		displayName: "hekate_ctcaer.bin",
-		link:        "https://github.com/CTCaer/hekate/releases/latest",
-		markdown:    downloadHekateMarkdown,
-	},
-	{
-		key:         "fusee",
-		displayName: "fusee.bin",
-		link:        "https://github.com/Atmosphere-NX/Atmosphere/releases/latest",
-		markdown:    downloadFuseeMarkdown,
-	},
-	{
-		key:         "dragonboot",
-		displayName: "DragonBoot",
-		link:        "https://gbatemp.net/threads/dragonboot-for-atmosphere-generic-rcm-tools.581600/#post-9571750",
-		markdown:    downloadDragonBootMarkdown,
-	},
-	{
-		key:         "tegraExplorer",
-		displayName: "tegraexplorer.bin",
-		link:        "https://github.com/suchmememanyskill/TegraExplorer/releases/latest",
-	},
 }
 
 func getPayloads() ([]string, error) {
@@ -126,12 +89,10 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 			}, reloadPaths)
 		})
 	}
-	emptyMessage := toolHeading("No payloads yet")
-	emptyAdd := widget.NewButtonWithIcon("Add payload…", theme.ContentAddIcon(), addPayload)
-	emptyAdd.Importance = widget.HighImportance
-	emptyState := container.NewVBox(emptyMessage, container.NewHBox(emptyAdd))
-	listAdd := widget.NewButton("Add payload…", addPayload)
-	listAdd.Hide()
+	emptyMessage := widget.NewLabel("Download a payload below or add a local .bin file.")
+	emptyMessage.Wrapping = fyne.TextWrapWord
+	emptyMessage.Importance = widget.LowImportance
+	listAdd := widget.NewButtonWithIcon("Add payload…", theme.ContentAddIcon(), addPayload)
 	output := newPayloadOutput()
 	output.Hide()
 
@@ -139,6 +100,7 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 	payloadList, payloadListFrame := newFileList(payloadRows)
 	payloadListContent := container.NewStack(payloadListFrame)
 
+	downloads, syncDownloads := newPayloadDownloads(func() { reloadPaths() })
 	reloadPaths = func() {
 		payloadPaths, err := getPayloads()
 		if err != nil {
@@ -146,6 +108,7 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 			return
 		}
 
+		syncDownloads(payloadPaths)
 		if len(payloadPaths) > 0 {
 			rows := make([]fyne.CanvasObject, 0, len(payloadPaths))
 			for i, payloadPath := range payloadPaths {
@@ -155,47 +118,10 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 			payloadRows.Refresh()
 			payloadList.SetMinSize(fyne.NewSize(0, min(payloadRows.MinSize().Height, payloadListMaxHeight)))
 			payloadListContent.Objects = []fyne.CanvasObject{payloadListFrame}
-			listAdd.Show()
 		} else {
 			payloadRows.Objects = nil
 			payloadRows.Refresh()
-			payloadListContent.Objects = []fyne.CanvasObject{emptyState}
-			listAdd.Hide()
-		}
-		content.Refresh()
-	}
-
-	payloadSelectOptions := make([]string, 0, len(payloadDownloadOptions))
-	payloadByDisplayName := make(map[string]payloadDownloadOption, len(payloadDownloadOptions))
-	for _, option := range payloadDownloadOptions {
-		payloadSelectOptions = append(payloadSelectOptions, option.displayName)
-		payloadByDisplayName[option.displayName] = option
-	}
-
-	downloadDetails := widget.NewRichTextFromMarkdown("")
-	downloadDetails.Wrapping = fyne.TextWrapWord
-	downloadDetails.Hide()
-	payloadSelect := widget.NewSelect(payloadSelectOptions, nil)
-	payloadSelect.PlaceHolder = "Choose a payload"
-	openPayloadLink := widget.NewButton("Open download page", func() {
-		if option, ok := payloadByDisplayName[payloadSelect.Selected]; ok {
-			showError(openExternalURL(option.link))
-		}
-	})
-	openPayloadLink.Disable()
-	payloadSelect.OnChanged = func(displayName string) {
-		option, ok := payloadByDisplayName[displayName]
-		if !ok {
-			openPayloadLink.Disable()
-			downloadDetails.Hide()
-		} else {
-			openPayloadLink.Enable()
-			downloadDetails.ParseMarkdown(option.markdown)
-			if option.markdown != "" {
-				downloadDetails.Show()
-			} else {
-				downloadDetails.Hide()
-			}
+			payloadListContent.Objects = []fyne.CanvasObject{emptyMessage}
 		}
 		content.Refresh()
 	}
@@ -231,16 +157,12 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 	openFolder := widget.NewButton("Open payload folder", func() {
 		showError(openPath(state.PayloadDirectory))
 	})
+	openFolder.Importance = widget.LowImportance
 	payloadListPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		container.NewBorder(nil, nil, nil, container.NewHBox(listAdd, openFolder),
+		container.NewBorder(nil, nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(controlGap), listAdd, openFolder),
 			newSectionHeading("Available payloads")),
 		connection,
 		payloadListContent,
-	))
-	downloads := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		newSectionHeading("Downloads"),
-		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), payloadSelect, openPayloadLink),
-		downloadDetails,
 	))
 	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap),
 		payloadListPanel,
