@@ -151,7 +151,8 @@ enum class Tone { Normal, Success, Warning, Error };
 
 constexpr const char* reset = "\x1b[0m";
 constexpr const char* controlColor = "\x1b[48;2;15;35;49m\x1b[38;2;99;221;241m";
-constexpr const char* titleColor = "\x1b[38;2;255;126;142m";
+constexpr const char* cyanBlock = "\x1b[48;2;99;221;241m";
+constexpr const char* coralBlock = "\x1b[48;2;255;126;142m";
 constexpr const char* logColor = "\x1b[38;2;153;167;184m";
 constexpr const char* selectionColor = "\x1b[38;2;99;221;241m";
 
@@ -205,14 +206,18 @@ bool batteryServiceReady = false;
 Clock::time_point nextBatteryRead = Clock::time_point::min();
 std::string batteryText = "Battery --%?";
 
+const char* batteryColor = logColor;
+
 bool sampleBattery() {
     const auto now = Clock::now();
     if (!batteryServiceReady || now < nextBatteryRead) return false;
     nextBatteryRead = now + std::chrono::seconds(1);
 
     std::string label = "Battery ";
+    batteryColor = logColor;
     u32 percentage = 0;
     if (R_SUCCEEDED(psmGetBatteryChargePercentage(&percentage))) {
+        batteryColor = statusColor(percentage <= 10 ? Tone::Error : percentage <= 20 ? Tone::Warning : Tone::Success);
         label += std::to_string(std::min(percentage, 100u)) + "%";
     } else {
         label += "--%";
@@ -234,8 +239,8 @@ bool sampleBattery() {
 
 void printBatteryStatus() {
     constexpr int fieldWidth = sizeof("Battery 100%+") - 1;
-    const int column = appConsole->windowWidth - fieldWidth + 1;
-    printf("\x1b[1;%dH%s%*s%s", column, logColor, fieldWidth, batteryText.c_str(), reset);
+    const int column = appConsole->windowWidth - fieldWidth - 3;
+    printf("\x1b[4;%dH%s%*s%s", column, batteryColor, fieldWidth, batteryText.c_str(), reset);
 }
 
 void refreshBattery() {
@@ -247,24 +252,120 @@ void refreshBattery() {
     consoleUpdate(nullptr);
 }
 
-void screenHeader(const char* title, const char* controls) {
+constexpr char sessionEnded[] = "Session ended. Choose a connection to start again.";
+
+// libnx uses an 80 x 45 grid of square cells. Paint runs of spaces so the
+// wordmark is solid without depending on extended characters in the font.
+struct LogoRow { std::string_view nx, kit; };
+
+void logoPart(std::string_view pixels, const char* color) {
+    while (!pixels.empty()) {
+        const bool filled = pixels.front() == '#';
+        const auto length = std::min(pixels.size(), pixels.find_first_not_of(pixels.front()));
+        printf("%s%*s%s", filled ? color : "", int(length), "", filled ? reset : "");
+        pixels.remove_prefix(length);
+    }
+}
+
+template<size_t N>
+void drawLogo(int row, const LogoRow (&logo)[N], int gap) {
+    const int width = int(logo[0].nx.size() + logo[0].kit.size()) + gap;
+    for (const auto& line : logo) {
+        printf("\x1b[%d;%dH", row++, (appConsole->windowWidth - width) / 2 + 1);
+        logoPart(line.nx, cyanBlock);
+        printf("%*s", gap, "");
+        logoPart(line.kit, coralBlock);
+    }
+}
+
+void beginScreen() {
     sampleBattery();
     consoleClear();
-    printf("%sNXKit Companion%s %s%s", titleColor, logColor, companionVersion, reset);
+    printf("\x1b[4;5H%sv%s%s", logColor, companionVersion, reset);
     printBatteryStatus();
-    printf("\n\n");
-    if (*controls) printf("%s %s %s\n\n", controlColor, controls, reset);
-    printf("%s%s%s\n", titleColor, title, reset);
+}
+
+void centered(int row, std::string_view text, const char* color) {
+    const int column = std::max(1, (appConsole->windowWidth - int(text.size())) / 2 + 1);
+    printf("\x1b[%d;%dH%s%.*s%s", row, column, color, int(text.size()), text.data(), reset);
+}
+
+void drawHome(std::string_view notice) {
+    static constexpr LogoRow logo[] = {
+        {"##    ##  ##    ##", "##    ##     ##           "},
+        {"###   ##   ##  ## ", "##   ##      ##      ##   "},
+        {"####  ##    ####  ", "##  ##               ##   "},
+        {"## ## ##     ##   ", "#####      ####    #######"},
+        {"##  ####    ####  ", "##  ##       ##      ##   "},
+        {"##   ###   ##  ## ", "##   ##      ##      ##   "},
+        {"##    ##  ##    ##", "##    ##   ######     ####"},
+    };
+
+    beginScreen();
+    drawLogo(6, logo, 2);
+    centered(14, "C O M P A N I O N", reset);
+    centered(18, "Open Tools > Connected Switch in NXKit on your computer.", reset);
+
+    auto action = [](int row, char button, const char* label, const char* hint) {
+        printf("\x1b[%d;11H%s %c %s  %-18s%s%s%s", row, controlColor, button, reset, label, logColor, hint, reset);
+    };
+    action(22, 'Y', "Connect via USB", "Use a USB data cable");
+    action(26, 'A', "Find on Wi-Fi", "Start Wi-Fi pairing in NXKit");
+    action(30, 'X', "Enter address", "Type a hostname or IP and port");
+
+    if (!notice.empty()) {
+        centered(35, consoleText(notice), statusColor(notice == sessionEnded ? Tone::Normal : Tone::Warning));
+    }
+    printf("\x1b[42;36H%s + %s  Exit", controlColor, reset);
+    consoleUpdate(nullptr);
+}
+
+void screenHeader(const char* title, const char* controls) {
+    static constexpr LogoRow compact[] = {
+        {"#   # #   #", "#  #  #    #  "},
+        {"##  #  # # ", "# #        #  "},
+        {"# # #   #  ", "##   ##   ####"},
+        {"#  ##  # # ", "# #   #    #  "},
+        {"#   # #   #", "#  # ###    ##"},
+    };
+    beginScreen();
+    drawLogo(2, compact, 2);
+    centered(10, title, selectionColor);
+    if (*controls) centered(42, std::string(" ") + controls + " ", controlColor);
+}
+
+// Wrap long messages inside the margins without moving the action footer.
+void messageLines(int row, int last, std::string_view text, const char* color) {
+    constexpr size_t width = 72;
+    while (!text.empty() && row <= last) {
+        if (row == last && text.size() > width) {
+            centered(row, consoleFilename(text, width), color);
+            break;
+        }
+        auto count = text.size();
+        if (count > width) {
+            const auto space = text.rfind(' ', width);
+            const auto remaining = width * (last - row);
+            count = space == std::string_view::npos || space == 0 || text.size() - space > remaining
+                ? width : space;
+        }
+        centered(row++, text.substr(0, count), color);
+        text.remove_prefix(count);
+        if (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+    }
+}
+
+void drawDiagnostics(int row, std::string_view diagnostic) {
+    if (diagnostic.empty()) return;
+    centered(row, "Diagnostics", reset);
+    messageLines(row + 2, 40, consoleText(diagnostic.substr(0, 520)), logColor);
 }
 
 void draw(const char* title, std::string_view detail, const char* controls, Tone tone = Tone::Normal,
           std::string_view diagnostic = {}) {
     screenHeader(title, controls);
-    if (!detail.empty()) printf("\n%s%s%s\n", statusColor(tone), consoleText(detail).c_str(), reset);
-    if (!diagnostic.empty()) {
-        const auto log = consoleText(diagnostic.substr(0, 520));
-        printf("\n%sDiagnostics\n%s%s\n", logColor, log.c_str(), reset);
-    }
+    messageLines(17, 24, consoleText(detail), statusColor(tone));
+    drawDiagnostics(27, diagnostic);
     consoleUpdate(nullptr);
 }
 
@@ -274,11 +375,13 @@ bool chooseComputer(const std::vector<nxkit::Computer>& computers, PadState& pad
     while (appletMainLoop()) {
         if (redraw) {
             screenHeader("Choose a computer", "Up / Down  Select     A  Continue     B  Back");
-            printf("\n");
+            // Discovery returns at most 12 computers, two rows per entry.
             for (size_t i = 0; i < computers.size(); ++i) {
                 const auto& entry = computers[i];
-                printf("%s%c %.32s  %s%s\n", i == selection ? selectionColor : reset,
-                       i == selection ? '>' : ' ', entry.name.c_str(), entry.address.c_str(), reset);
+                const bool selected = i == selection;
+                printf("\x1b[%d;13H%s %c  %-32s   %-15s %s", 14 + 2 * int(i),
+                       selected ? controlColor : reset, selected ? '>' : ' ',
+                       consoleFilename(entry.name, 32).c_str(), entry.address.c_str(), reset);
             }
             consoleUpdate(nullptr);
             redraw = false;
@@ -397,18 +500,16 @@ std::string timeSpan(uint64_t seconds) {
 void drawProgressBar(const char* label, uint64_t done, uint64_t total) {
     const double fraction = std::min(1.0, double(done) / total);
     constexpr int width = 26;
-    constexpr char fill[] = "==========================";
-    constexpr char track[] = "--------------------------";
     const int filled = int(fraction * width);
-    printf("%-8s  %s[%.*s%.*s]%s  %3.0f%%  %10s / %10s\n",
-           label, selectionColor, filled, fill, width - filled, track, reset, fraction * 100,
+    printf("      %-8s  %s%*s\x1b[48;2;40;56;73m%*s%s  %3.0f%%  %10s / %10s",
+           label, cyanBlock, filled, "", width - filled, "", reset, fraction * 100,
            byteSize(done).c_str(), byteSize(total).c_str());
 }
 
-void drawJobRow(const char* leftLabel, const std::string& leftValue,
-                const char* rightLabel, const std::string& rightValue) {
-    printf("%-12s %17.17s  %s|%s  %-12s %17.17s\n",
-           leftLabel, leftValue.c_str(), logColor, reset, rightLabel, rightValue.c_str());
+void drawJobRow(int row, const char* leftLabel, const std::string& leftValue,
+                const char* rightLabel = "", const std::string& rightValue = {}) {
+    printf("\x1b[%d;7H%s%-12s%s %17.17s        %s%-12s%s %17.17s",
+           row, logColor, leftLabel, reset, leftValue.c_str(), logColor, rightLabel, reset, rightValue.c_str());
 }
 
 std::string displayRate(uint64_t bytesPerSecond, bool measured = false) {
@@ -418,55 +519,41 @@ std::string displayRate(uint64_t bytesPerSecond, bool measured = false) {
 void drawJob(const char* heading, const Status& event, std::string_view message,
              const char* controls, Tone tone = Tone::Normal) {
     screenHeader(heading, controls);
-    const auto width = static_cast<size_t>(appConsole->windowWidth);
-    if (!event.name.empty()) {
-        printf("%s%s%s\n", selectionColor, consoleFilename(event.name, width).c_str(), reset);
-    }
-    printf("\n%s%s%s\n", statusColor(tone), consoleText(message).c_str(), reset);
+    if (!event.name.empty()) centered(12, consoleFilename(event.name, 72), reset);
     const bool running = std::string_view(event.state) == "running";
-    if (running && !event.item.empty()) {
-        printf("%s%s%s\n", logColor, consoleFilename(event.item, width).c_str(), reset);
-    }
-    const bool showFile = running && event.total > 0;
+    messageLines(14, running ? 16 : 19, consoleText(message), statusColor(tone));
+    if (running && !event.item.empty()) centered(17, consoleFilename(event.item, 72), logColor);
     const bool folder = std::string_view(event.phase) == "copy-folder";
     const bool copying = folder || std::string_view(event.phase) == "copy-file";
-    if (showFile || event.contentTotal) {
-        printf("\n");
-        if (showFile) drawProgressBar(folder ? "Folder" : "File", event.written, event.total);
-        if (event.contentTotal) drawProgressBar("Content", event.contentDone, event.contentTotal);
+    if (running && event.total) {
+        printf("\x1b[19;1H");
+        drawProgressBar(folder ? "Folder" : "File", event.written, event.total);
     }
-    printf("\n");
+    if (event.contentTotal) {
+        printf("\x1b[21;1H");
+        drawProgressBar("Content", event.contentDone, event.contentTotal);
+    }
     if (running) {
         const auto eta = event.rate && event.written < event.total
             ? timeSpan(1 + (event.total - event.written - 1) / event.rate) : "-";
         const bool measured = copying && event.elapsed > 0;
-        drawJobRow(copying ? "SD write" : "Processing", displayRate(event.rate, measured),
+        drawJobRow(24, copying ? "SD write" : "Processing", displayRate(event.rate, measured),
                    folder ? "Folder ETA" : "File ETA", eta);
-        drawJobRow("Transfer", displayRate(event.receiveRate, measured), "Elapsed", timeSpan(event.elapsed));
+        drawJobRow(26, "Transfer", displayRate(event.receiveRate, measured), "Elapsed", timeSpan(event.elapsed));
     } else {
-        drawJobRow("Elapsed", timeSpan(event.elapsed), "Destination", event.destination);
+        drawJobRow(24, "Elapsed", timeSpan(event.elapsed), "Destination", event.destination);
     }
     const auto sourceSize = event.sourceSize ? byteSize(event.sourceSize) : "-";
-    drawJobRow("Received", byteSize(event.received), "Source size", sourceSize);
+    const int storageRow = running || event.filesTotal ? 28 : 26;
+    drawJobRow(storageRow, "Received", byteSize(event.received), "Source size", sourceSize);
     const auto freeSpace = event.capacity ? byteSize(event.freeSpace) : "-";
     const auto capacity = event.capacity ? byteSize(event.capacity) : "-";
-    drawJobRow("Free space", freeSpace, "Capacity", capacity);
-    if (running) {
-        if (event.filesTotal) {
-            const auto fileCount = std::to_string(event.filesDone) + " / " + std::to_string(event.filesTotal);
-            drawJobRow("Destination", event.destination, "Files", fileCount);
-        } else {
-            printf("%-12s %17s\n", "Destination", event.destination);
-        }
-    } else if (event.filesTotal) {
-        printf("%-12s %14zu / %zu\n", "Files", event.filesDone, event.filesTotal);
-    }
-    if (!event.diagnostic.empty()) {
-        auto log = consoleText(std::string_view(event.diagnostic).substr(0, 520));
-        for (auto separator = log.find(" | "); separator != std::string::npos; separator = log.find(" | ", separator + 1))
-            log.replace(separator, 3, "\n");
-        printf("\n%s%s%s\n", logColor, log.c_str(), reset);
-    }
+    drawJobRow(storageRow + 2, "Free space", freeSpace, "Capacity", capacity);
+    const auto files = event.filesTotal
+        ? std::to_string(event.filesDone) + " / " + std::to_string(event.filesTotal) : "";
+    if (running) drawJobRow(32, "Destination", event.destination, files.empty() ? "" : "Files", files);
+    else if (!files.empty()) drawJobRow(26, "Files", files);
+    drawDiagnostics(running ? 34 : 31, event.diagnostic);
     consoleUpdate(nullptr);
 }
 
@@ -657,8 +744,8 @@ private:
             else {
                 // Older desktops always reply "continue". That is not consent.
                 const bool local = response == "continue";
-                draw("Firmware warning", "Requires Horizon " + event.item + ". This Switch runs " +
-                     nxkit::versionText(hosversionGet()) + ". The game may not launch.",
+                draw("Firmware warning", "Requires Horizon " + event.item + ". Switch runs " +
+                     nxkit::versionText(hosversionGet()) + ". Game may not launch.",
                      local ? "A  Install anyway    B  Cancel" : "Confirm in NXKit on the computer    B  Cancel",
                      Tone::Warning);
                 confirmOnConsole_ = local;
@@ -983,7 +1070,7 @@ Status transferSaves(SessionClient& http, const std::string& job, bool restore, 
         status.elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - started).count();
         status.item = item;
         const auto detail = total ? std::to_string(done) + " / " + std::to_string(total) +
-            " saves · " + byteSize(bytes) : std::string("Preparing saves…");
+            " saves   |   " + byteSize(bytes) : std::string("Preparing saves...");
         draw(heading, detail, "B  Cancel");
         std::string reply;
         lost = !sendStatus(http, job + "/status", status, reply);
@@ -1333,7 +1420,7 @@ bool pairAndRun(SessionClient& client, const std::string& url, const std::string
         return false;
     }
     runSession(client, origin + "/v1/session/" + token, pad, nroPath);
-    notice = client.ended() || client.available() ? "Session ended. Choose a connection to start again." :
+    notice = client.ended() || client.available() ? sessionEnded :
                                                    "Connection interrupted. Choose a connection to try again.";
     return true;
 }
@@ -1424,7 +1511,7 @@ WiFiTarget findDesktop(PadState& pad, std::string& notice) {
     draw("Finding computers", "Looking for NXKit on the local network.", "");
     auto computers = nxkit::findComputers();
     if (computers.empty()) {
-        notice = "No computers found. Start pairing in NXKit, or press X to enter its address.";
+        notice = "No computers found. Start pairing in NXKit or press X to enter an address.";
         return {};
     }
     size_t selection = 0;
@@ -1527,7 +1614,7 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
     if (!http.get(target.origin + "/v1/identity", nullptr, identity, sizeof identity, response) ||
         response.status != 200 || response.length != 65 || identity[32] != '\n' ||
         !isHex({identity, 32}, 32) || !isHex({identity + 33, 32}, 32)) {
-        notice = "Could not read the desktop identity. Check Wi-Fi and update NXKit on the computer.";
+        notice = "Could not read the desktop identity. Check Wi-Fi and update NXKit.";
         return;
     }
     const std::string id(identity, 32), nonce(identity + 33, 32);
@@ -1579,7 +1666,7 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
                !remembered ? "Connected. The pairing could not be saved to the SD card." :
                !addressSaved ? "Connected. The Wi-Fi address could not be saved to the SD card." :
                                "Use Browse installed titles or Install titles on the computer.");
-    notice = "Session ended. Choose a connection to start again.";
+    notice = sessionEnded;
 }
 
 void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const std::string& nroPath, std::string& notice) {
@@ -1623,14 +1710,12 @@ int main(int argc, char** argv) {
     PadState pad;
     padInitializeDefault(&pad);
 
-    constexpr char startNotice[] = "Open Tools > Connected Switch in NXKit on your computer.";
     auto lastAddress = rememberedAddress();
-    std::string notice = startNotice;
+    std::string notice;
     bool redraw = true;
     while (appletMainLoop()) {
         if (redraw) {
-            draw("Connect to NXKit", notice, "Y  USB     A  Find on Wi-Fi     X  Enter address     +  Exit",
-                 notice == startNotice ? Tone::Normal : Tone::Warning);
+            drawHome(notice);
             redraw = false;
         } else {
             refreshBattery();
