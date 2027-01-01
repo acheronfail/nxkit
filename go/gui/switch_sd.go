@@ -1,12 +1,11 @@
 package gui
 
 import (
-	"image/color"
 	"os"
 	"path"
+	"strings"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
@@ -158,7 +157,7 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	var pending bool
 	var canSelect bool
 	needsListing := true
-	location := newWrappingPathLabel("")
+
 	status, setStatus := newActivityStatus(toolText(""))
 	feedback, setFeedback := newSwitchFeedback(pane)
 	load := func(directory string) {
@@ -177,21 +176,9 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 		t.update()
 	}
 
-	list := widget.NewList(func() int { return len(entries) }, func() fyne.CanvasObject {
-		label := newPathLabel("")
-		label.Selectable = false
-		return container.NewBorder(nil, nil, widget.NewIcon(theme.FileIcon()), nil, label)
-	}, func(id widget.ListItemID, object fyne.CanvasObject) {
-		row := object.(*fyne.Container)
-		entry := entries[id]
-		icon := theme.FileIcon()
-		if entry.IsFolder {
-			icon = theme.FolderIcon()
-		}
-		row.Objects[1].(*widget.Icon).SetResource(icon)
-		setLabel(row.Objects[0].(*widget.Label), entry.Name)
-	})
-
+	files := newFileBrowser(6, func(dir string) { load(strings.TrimPrefix(dir, "/")) })
+	files.reload = func() { load(*folder) }
+	files.sortBy.SetOptions([]string{"Name ↑", "Name ↓", "Type"})
 	download := widget.NewButtonWithIcon("Copy to computer…", theme.DownloadIcon(), func() {
 		session, version, name := t.session, revision, selected
 		if session == nil || name == "" {
@@ -239,55 +226,24 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	selection := container.NewStack(fileActions, selectionHint)
 	updateSelection := func() {
 		setToolVisible(fileActions, selected != "")
-		setToolVisible(selectionHint, selected == "" && len(entries) > 0 && canSelect)
+		setToolVisible(selectionHint, selected == "" && len(files.visible) > 0 && canSelect)
 		setToolEnabled(download, canSelect && selected != "")
 		setToolEnabled(remove, canSelect && selected != "")
 	}
-	list.OnSelected = func(id widget.ListItemID) {
-		if id < 0 || id >= len(entries) {
-			return
-		}
-		entry := entries[id]
-		if !canSelect {
-			list.Unselect(id)
-			return
-		}
+	files.onSelect = func(e browserEntry) {
 		selected = ""
-		setFeedback("")
-		if entry.IsFolder {
-			list.Unselect(id)
-			load(path.Join(*folder, entry.Name))
-		} else {
-			selected = entry.Name
+		if canSelect && e.index >= 0 && !e.dir {
+			selected = e.name
+			setFeedback("")
 		}
 		updateSelection()
 	}
-	list.OnUnselected = func(widget.ListItemID) {
-		selected = ""
-		updateSelection()
-	}
-
-	up := widget.NewButtonWithIcon("Up", theme.NavigateBackIcon(), func() {
-		parent := path.Dir(*folder)
-		if parent == "." {
-			parent = ""
+	files.onOpen = func(browserEntry) {
+		if !download.Disabled() {
+			download.OnTapped()
 		}
-		load(parent)
-	})
-	refresh := widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() { load(*folder) })
-	enter := widget.NewButton("Enter path…", func() {
-		session := t.session
-		enterSDFolder(*folder, func(directory string) {
-			if t.session == session {
-				load(directory)
-			}
-		})
-	})
-	space := canvas.NewRectangle(color.Transparent)
-	space.SetMinSize(fyne.NewSize(1, 162))
-	navigation := container.NewHBox(up, refresh, enter)
-	panel := switchControlPanel(switchFieldAction(newSectionHeading("SD card contents"), navigation),
-		location, status, container.NewStack(space, list), feedback, selection)
+	}
+	panel := switchControlPanel(status, files.content, feedback, selection)
 
 	t.render = append(t.render, func(s switchlink.Snapshot) {
 		available := s.Connected && s.Device.SDFiles
@@ -304,10 +260,7 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 		}
 		current := available && listing.Revision != 0 && listing.Path == *folder
 		canSelect = ready && current && !listing.Pending && listing.Error == ""
-		setLabel(location, "/"+*folder)
-		setToolEnabled(up, ready && *folder != "")
-		setToolEnabled(refresh, ready)
-		setToolEnabled(enter, ready)
+		files.setBusy(!ready || listing.Pending)
 		var message string
 		reading := available && (listing.Pending || !current) && !s.Job.Active()
 		switch {
@@ -324,10 +277,22 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 		if listing.Revision != revision || listing.Pending != pending {
 			entries, selected = listing.Entries, ""
 			revision, pending = listing.Revision, listing.Pending
-			list.UnselectAll()
-			list.Refresh()
-			list.ScrollToTop()
+			rows := make([]browserEntry, len(entries))
+			for i, e := range entries {
+				rows[i] = browserEntry{name: e.Name, dir: e.IsFolder}
+			}
+			if current && !listing.Pending {
+				files.show("/"+*folder, rows)
+			} else {
+				if files.entries != nil {
+					files.remember()
+				}
+				files.entries = nil
+				files.filter()
+			}
 		}
+		setToolVisible(files.frame, current && !listing.Pending && listing.Error == "" && len(files.visible) > 0)
+		setToolVisible(files.status, current && !listing.Pending && listing.Error == "" && len(entries) > 0)
 		updateSelection()
 		if setStatus(message, reading) && pane.onLayout != nil {
 			pane.onLayout()

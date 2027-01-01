@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image/color"
 	"math"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
@@ -35,10 +32,7 @@ type packageInspector struct {
 	selected   int
 
 	partitions *widget.Select
-	search     *widget.Entry
-	list       *widget.List
-	listHeight *canvas.Rectangle
-	count      *widget.Label
+	files      *fileBrowser
 }
 
 func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *fileToolPane {
@@ -53,47 +47,8 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	status, setStatus := newActivityStatus(toolText(""))
 	hashes, comparison := toolText(""), toolText("")
 	v.partitions = widget.NewSelect(nil, func(string) { v.filter() })
-	v.search = widget.NewEntry()
-	v.search.SetPlaceHolder("Search entries")
-	v.search.OnChanged = func(string) { v.filter() }
-	v.count = toolText("")
-	v.list = widget.NewList(
-		func() int { return len(v.visible) },
-		func() fyne.CanvasObject {
-			size := widget.NewLabelWithStyle("", fyne.TextAlignTrailing, fyne.TextStyle{Monospace: true})
-			return container.NewBorder(nil, nil, nil, size, newPathLabel(""))
-		},
-		func(i widget.ListItemID, row fyne.CanvasObject) {
-			objects := row.(*fyne.Container).Objects
-			entry := v.visible[i]
-			name := entry.Name
-			if v.partitions.Selected == allPackagePartitions && entry.Partition != "" {
-				name = entry.Partition + "/" + name
-			}
-			objects[0].(*widget.Label).SetText(name)
-			size := formatBytes(entry.StoredSize)
-			if entry.ExpandedSize < 0 {
-				size += " → Unknown"
-			} else if entry.ExpandedSize != entry.StoredSize {
-				size += " → " + formatBytes(entry.ExpandedSize)
-			}
-			objects[1].(*widget.Label).SetText(size)
-		},
-	)
-	v.list.OnSelected = func(i widget.ListItemID) {
-		if pane.job.running() {
-			v.list.Unselect(i)
-			return
-		}
-		v.selected = i
-		pane.refresh()
-	}
-	v.list.OnUnselected = func(widget.ListItemID) {
-		v.selected = -1
-		pane.refresh()
-	}
-	v.listHeight = canvas.NewRectangle(color.Transparent)
-	list := newFileListFrame(container.NewStack(v.listHeight, v.list))
+	v.files = newFileBrowser(6, nil)
+	v.files.onSelect = func(e browserEntry) { v.selected = e.index; pane.refresh() }
 
 	run := func(label, name string, work func(context.Context) (func(), error)) {
 		if pane.job.running() {
@@ -146,7 +101,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			}
 			return func() {
 				v.path, v.image, v.metadata, v.loadedKeys = path, image, metadata, keyset
-				v.search.SetText("")
+				v.files.search.SetText("")
 				v.partitions.SetOptions(append([]string{allPackagePartitions}, image.Partitions...))
 				v.partitions.SetSelected(allPackagePartitions)
 				v.filter()
@@ -179,7 +134,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		install.activate()
 		install.drop(v.path)
 	})
-	save := widget.NewButtonWithIcon("Save entry…", theme.DocumentSaveIcon(), func() {
+	save := widget.NewButtonWithIcon("Copy to computer…", theme.DocumentSaveIcon(), func() {
 		if v.selected < 0 || v.selected >= len(v.visible) {
 			return
 		}
@@ -253,9 +208,12 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	settings := widget.NewButton("Open Settings", deps.openSettings)
 	installButton.Importance = widget.HighImportance
 	header := container.NewVBox(switchFieldAction(container.NewVBox(source, sizes), container.NewCenter(installButton)), titles, warnings)
-	browser := newSectionPanel(container.NewVBox(
-		container.NewBorder(nil, nil, v.partitions, nil, v.search), switchFieldAction(v.count, save), list,
-	))
+	v.files.onOpen = func(browserEntry) {
+		if !save.Disabled() {
+			save.OnTapped()
+		}
+	}
+	browser := newSectionPanel(container.NewVBox(v.partitions, v.files.content, switchFooter(save)))
 	verification := newSectionPanel(container.NewVBox(
 		container.NewGridWithColumns(2, verify, compare), hashes, comparison,
 	))
@@ -291,14 +249,14 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		setToolVisible(warnings, warnings.Text != "")
 		setToolVisible(hashes, hashes.Text != "")
 		setToolVisible(comparison, comparison.Text != "")
-		setToolVisible(list, len(v.visible) > 0)
+
 		setToolVisible(v.partitions, loaded && len(v.image.Partitions) > 0)
 		setToolVisible(settings, loaded && deps.openSettings != nil && packageKeys() == nil && v.metadata.EncryptedSkipped > 0)
 		setToolVisible(reload, loaded && packageKeys() != nil && packageKeys() != v.loadedKeys)
 		setToolEnabled(settings, !busy)
 		setToolEnabled(reload, !busy)
 		setToolEnabled(v.partitions, !busy)
-		setToolEnabled(v.search, !busy)
+		v.files.setBusy(busy)
 		setToolVisible(save, v.selected >= 0 && deps.saveFile != nil)
 		setToolEnabled(save, !busy && v.selected >= 0 && deps.saveFile != nil)
 		setToolEnabled(verify, !busy)
@@ -319,30 +277,27 @@ func (v *packageInspector) filter() {
 	if v.image == nil {
 		return
 	}
-	v.list.UnselectAll()
-	v.visible = v.visible[:0]
+	v.visible = nil
+	var entries []browserEntry
 	partition := v.partitions.Selected
-	query := strings.ToLower(strings.TrimSpace(v.search.Text))
-	for _, entry := range v.image.Entries {
-		if partition != "" && partition != allPackagePartitions && entry.Partition != partition {
+	for _, e := range v.image.Entries {
+		if partition != "" && partition != allPackagePartitions && e.Partition != partition {
 			continue
 		}
-		if strings.Contains(strings.ToLower(entry.Name), query) {
-			v.visible = append(v.visible, entry)
+		name := e.Name
+		if partition == allPackagePartitions && e.Partition != "" {
+			name = e.Partition + "/" + name
 		}
+		size := formatBytes(e.StoredSize)
+		if e.ExpandedSize < 0 {
+			size += " → Unknown"
+		} else if e.ExpandedSize != e.StoredSize {
+			size += " → " + formatBytes(e.ExpandedSize)
+		}
+		entries = append(entries, browserEntry{name: name, size: e.StoredSize, detail: size})
+		v.visible = append(v.visible, e)
 	}
-	v.listHeight.SetMinSize(fyne.NewSize(0, float32(min(len(v.visible), 6))*(fileRowHeight+theme.Padding())))
-	switch {
-	case len(v.visible) == 0 && query != "":
-		v.count.SetText("No matches. Try another name or clear the search.")
-	case len(v.visible) == 0:
-		v.count.SetText("No entries in this selection.")
-	default:
-		v.count.SetText(fmt.Sprintf("%d of %d entries", len(v.visible), len(v.image.Entries)))
-	}
-	v.list.Refresh()
-	v.list.ScrollToTop()
-	v.pane.refresh()
+	v.files.show("/", entries)
 }
 
 func packageKeys() *keys.Keys {

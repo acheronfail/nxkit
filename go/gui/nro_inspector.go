@@ -1,11 +1,8 @@
 package gui
 
 import (
-	"cmp"
-	"image/color"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -193,100 +190,55 @@ func (v *nroInspector) browseRomFS() {
 }
 
 type nroRomFSBrowser struct {
-	owner                            *nroInspector
-	fs                               *romfs.RomFs
-	content                          *fyne.Container
-	entries                          []romfs.Entry
-	dir                              string
-	selected                         string
-	list                             *widget.List
-	listPanel, selectionRow          *fyne.Container
-	listHeight                       *canvas.Rectangle
-	pathLabel, selectionLabel, empty *widget.Label
-	back, up, save                   *widget.Button
+	owner          *nroInspector
+	fs             *romfs.RomFs
+	content        *fyne.Container
+	dir, selected  string
+	files          *fileBrowser
+	selectionRow   *fyne.Container
+	selectionLabel *widget.Label
+	back, save     *widget.Button
 }
 
 func newNRORomFSBrowser(owner *nroInspector, fs *romfs.RomFs, entries []romfs.Entry) *nroRomFSBrowser {
 	b := &nroRomFSBrowser{owner: owner, fs: fs}
-	b.pathLabel = newPathLabel("/")
+
 	b.selectionLabel = newPathLabel("")
-	b.empty = toolText("This folder is empty.")
+
 	b.back = widget.NewButtonWithIcon("App details", theme.NavigateBackIcon(), func() {
 		owner.showSummary()
 		owner.refresh()
 	})
-	b.up = widget.NewButtonWithIcon("Up", theme.MoveUpIcon(), func() { b.openDir(path.Dir(b.dir)) })
-	b.save = widget.NewButtonWithIcon("Save copy…", theme.DocumentSaveIcon(), b.saveCopy)
+	b.save = widget.NewButtonWithIcon("Copy to computer…", theme.DocumentSaveIcon(), b.saveCopy)
 	b.save.Importance = widget.HighImportance
-	b.list = widget.NewList(func() int { return len(b.entries) },
-		func() fyne.CanvasObject { return newRomFSRow() },
-		func(id widget.ListItemID, object fyne.CanvasObject) { object.(*romFSRow).setEntry(b.entries[id]) },
-	)
-	b.list.HideSeparators = true
-	b.list.OnSelected = func(id widget.ListItemID) {
-		if owner.busy {
-			b.list.Unselect(id)
-			return
-		}
-		entry := b.entries[id]
-		fullPath := path.Join(b.dir, entry.Name)
-		if entry.IsDir {
-			b.list.Unselect(id)
-			b.openDir(fullPath)
-			return
-		}
-		b.selected = fullPath
-		b.selectionLabel.SetText(fullPath)
-		owner.setStatus("")
-		owner.refresh()
-	}
-	b.list.OnUnselected = func(widget.ListItemID) {
+	b.files = newFileBrowser(6, b.openDir)
+	b.files.onSelect = func(e browserEntry) {
 		b.selected = ""
+		if e.index >= 0 && !e.dir {
+			b.selected = path.Join(b.dir, e.name)
+			b.selectionLabel.SetText(b.selected)
+		}
 		b.refreshControls()
 	}
-	b.listHeight = canvas.NewRectangle(color.Transparent)
-	list := container.NewStack(b.listHeight, container.NewThemeOverride(b.list, romFSListTheme{theme.Current()}))
-	b.listPanel = newFileListFrame(list)
-	toolbar := container.NewBorder(nil, nil, b.up, nil, b.pathLabel)
+	b.files.onOpen = func(browserEntry) {
+		if owner.deps.saveFile != nil {
+			b.saveCopy()
+		}
+	}
 	b.selectionRow = container.NewBorder(nil, nil, nil, b.save, b.selectionLabel)
 	b.content = newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
-		container.NewBorder(nil, nil, nil, b.back, newSectionHeading("RomFS")), toolbar, b.listPanel, b.empty, b.selectionRow))
+		container.NewBorder(nil, nil, nil, b.back, newSectionHeading("RomFS")), b.files.content, b.selectionRow))
 	b.showDir("/", entries)
 	return b
 }
 
-type romFSListTheme struct{ fyne.Theme }
-
-func (t romFSListTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	switch name {
-	case theme.ColorNameSelection:
-		return t.Theme.Color(panelSelectionColor, variant)
-	case theme.ColorNameHover:
-		return t.Theme.Color(fileListHoverColor, variant)
-	default:
-		return t.Theme.Color(name, variant)
-	}
-}
-
 func (b *nroRomFSBrowser) showDir(dir string, entries []romfs.Entry) {
-	slices.SortFunc(entries, func(a, b romfs.Entry) int {
-		if a.IsDir != b.IsDir {
-			if a.IsDir {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
-	b.list.UnselectAll()
-	b.dir, b.entries, b.selected = dir, entries, ""
-	b.pathLabel.SetText(dir)
-	b.listHeight.SetMinSize(fyne.NewSize(0, float32(min(len(entries), 5))*(fileRowHeight+theme.Padding())))
-	setToolVisible(b.listPanel, len(entries) > 0)
-	setToolVisible(b.empty, len(entries) == 0)
-	b.list.Refresh()
-	b.list.ScrollToTop()
-	b.refreshControls()
+	b.dir = dir
+	rows := make([]browserEntry, len(entries))
+	for i, e := range entries {
+		rows[i] = browserEntry{name: e.Name, dir: e.IsDir, size: int64(e.Size), detail: formatBytes(int64(e.Size))}
+	}
+	b.files.show(dir, rows)
 }
 
 func (b *nroRomFSBrowser) openDir(dir string) {
@@ -329,42 +281,8 @@ func (b *nroRomFSBrowser) saveCopy() {
 
 func (b *nroRomFSBrowser) refreshControls() {
 	setToolEnabled(b.back, !b.owner.busy)
-	setToolEnabled(b.up, b.dir != "/" && !b.owner.busy)
+	b.files.setBusy(b.owner.busy)
 	setToolEnabled(b.save, b.selected != "" && !b.owner.busy)
 	setToolVisible(b.save, b.owner.deps.saveFile != nil)
 	setToolVisible(b.selectionRow, b.selected != "")
-}
-
-type romFSRow struct {
-	widget.BaseWidget
-	name, size *widget.Label
-	icon       *widget.Icon
-}
-
-func newRomFSRow() *romFSRow {
-	name := newPathLabel("")
-	name.Selectable = false
-	r := &romFSRow{
-		name: name,
-		size: widget.NewLabelWithStyle("", fyne.TextAlignTrailing, fyne.TextStyle{Monospace: true}),
-		icon: widget.NewIcon(theme.FileIcon()),
-	}
-	r.ExtendBaseWidget(r)
-	return r
-}
-
-func (r *romFSRow) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(fileRowContent(r.name, r.icon, r.size))
-}
-
-func (r *romFSRow) setEntry(entry romfs.Entry) {
-	r.name.SetText(entry.Name)
-	if entry.IsDir {
-		r.icon.SetResource(theme.FolderIcon())
-		r.size.SetText("›")
-	} else {
-		r.icon.SetResource(theme.FileIcon())
-		r.size.SetText(formatBytes(int64(entry.Size)))
-	}
-	r.Refresh()
 }

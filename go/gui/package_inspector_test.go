@@ -8,7 +8,6 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
-	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/packagefile"
 	"github.com/acheronfail/nxkit/lib/pfs0"
 	"github.com/stretchr/testify/require"
@@ -46,15 +45,15 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 	requireTabLabel(t, content, "No matches. Try another name or clear the search.")
 	search.SetText("KEEP")
 	requireTabLabel(t, content, "1 of 2 entries")
-	var list *widget.List
+	var list *browserList
 	visitTabWidgets(content, func(object fyne.CanvasObject) {
-		if browser, ok := object.(*widget.List); ok {
+		if browser, ok := object.(*browserList); ok {
 			list = browser
 		}
 	})
 	require.NotNil(t, list)
 	list.Select(0)
-	test.Tap(findVisibleButtonByText(t, content, "Save entry…"))
+	test.Tap(findVisibleButtonByText(t, content, "Copy to computer…"))
 	applyUIUpdate(t, updates)
 	data, err := os.ReadFile(saved)
 	require.NoError(t, err)

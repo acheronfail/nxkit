@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/test"
-	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/nacp"
 	"github.com/acheronfail/nxkit/lib/romfs"
 	"github.com/acheronfail/nxkit/resources"
@@ -75,9 +74,9 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 	tap("Browse RomFS")
 	applyUIUpdate(t, updates)
 	requireTabLabel(t, tab, "/")
-	var list *widget.List
+	var list *browserList
 	visitTabWidgets(tab, func(o fyne.CanvasObject) {
-		if candidate, ok := o.(*widget.List); ok {
+		if candidate, ok := o.(*browserList); ok {
 			list = candidate
 		}
 	})
@@ -85,25 +84,25 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 	view.tabs.picker.SetSelected("Split & rejoin")
 	view.tabs.picker.SetSelected("Inspect NRO")
 	requireTabLabel(t, tab, "/")
-	list.Select(0)
+	list.browser.open(0)
 	applyUIUpdate(t, updates)
-	requireTabLabel(t, tab, "/assets")
-	list.Select(0)
+	requireTabLabel(t, tab, "assets")
+	list.browser.open(0)
 	applyUIUpdate(t, updates)
-	requireTabLabel(t, tab, "/assets/docs")
+	requireTabLabel(t, tab, "docs")
 	list.Select(0)
 	requireTabLabel(t, tab, "/assets/docs/guide.txt")
-	tap("Save copy…")
+	tap("Copy to computer…")
 	applyUIUpdate(t, updates)
 	copied, err := os.ReadFile(destination)
 	require.NoError(t, err)
 	require.Equal(t, "embedded documentation", string(copied))
-	tap("Save copy…")
+	tap("Copy to computer…")
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, tab, "Couldn’t save a copy")
 	tap("Up")
 	applyUIUpdate(t, updates)
-	requireTabLabel(t, tab, "/assets")
+	requireTabLabel(t, tab, "assets")
 	tap("App details")
 	requireTabLabel(t, tab, "Example Homebrew")
 	view.tabs.picker.SetSelected("Split & rejoin")

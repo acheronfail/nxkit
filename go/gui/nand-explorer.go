@@ -3,7 +3,6 @@ package gui
 import (
 	"bytes"
 	"fmt"
-	"image/color"
 	"io"
 	"os"
 	"path"
@@ -15,7 +14,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -62,35 +60,10 @@ type nandExplorerState struct {
 }
 
 type nandNode struct {
-	name     string
-	path     string
-	size     int64
-	isDir    bool
-	isParent bool
-}
-
-type nandFileListRow struct {
-	widget.BaseWidget
-
-	node        nandNode
-	index       int
-	selected    bool
-	readOnly    bool
-	dragging    bool
-	dropTarget  bool
-	hovered     bool
-	lastDragPos fyne.Position
-	hasDragged  bool
-	open        *widget.Button
-	onSelect    func()
-	onDragMove  func(string, fyne.Position)
-	onDragEnd   func(string, fyne.Position)
-}
-
-type nandFileListRowRenderer struct {
-	fyne.WidgetRenderer
-	row        *nandFileListRow
-	background *canvas.Rectangle
+	name  string
+	path  string
+	size  int64
+	isDir bool
 }
 
 type nandCopyProgressFunc func(string, int64)
@@ -509,17 +482,15 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 
 	showFiles = func() {
 		currentDir := "/"
-		currentDirLabel := newPathLabel("/")
-		listRows := container.New(layout.NewCustomPaddedVBoxLayout(0))
-		fileList, listFrame := newFileList(listRows)
-		var rows []*nandFileListRow
+		var files *fileBrowser
+		var nodes []nandNode
 		var selected nandNode
 		var refreshRows func() error
 		var actions *fyne.Container
 		var dragPopup *widget.PopUp
 		var dragPopupIcon *widget.Icon
 		var dragPopupLabel *widget.Label
-		selection := widget.NewLabel("Select a file to save a copy.")
+		selection := widget.NewLabel("Select a file to copy it to your computer.")
 		selection.Truncation = fyne.TextTruncateEllipsis
 		selection.Selectable = true
 
@@ -528,18 +499,11 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			selection.TextStyle.Monospace = node.path != ""
 			switch {
 			case node.path == "":
-				selection.SetText("Select a file to save a copy.")
+				selection.SetText("Select a file to copy it to your computer.")
 			case node.isDir:
 				selection.SetText(node.name + "  ·  Folder")
 			default:
 				selection.SetText(node.name + "  ·  " + formatBytes(node.size))
-			}
-			for _, row := range rows {
-				isSelected := row.node.path == node.path
-				if row.selected != isSelected {
-					row.selected = isSelected
-					row.Refresh()
-				}
 			}
 			updateControls()
 		}
@@ -553,38 +517,39 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 				return
 			}
 			currentDir = next
-			currentDirLabel.SetText(next)
+
 			selectNode(nandNode{})
 			_ = refreshRows()
-			fileList.ScrollToTop()
+
 			setStatus("")
 		}
 
-		rowAt := func(position fyne.Position, source string) *nandFileListRow {
-			if !positionInObject(position, fileList) {
-				return nil
+		files = newFileBrowser(7, navigate)
+		fileList := files.list
+		files.onSelect = func(e browserEntry) {
+			if e.index < 0 {
+				selectNode(nandNode{})
+			} else {
+				selectNode(nodes[e.index])
 			}
-			for _, row := range rows {
-				if row.node.isDir && (source == "" || !isSameOrDescendantNandPath(row.node.path, source)) && positionInObject(position, row) {
-					return row
-				}
-			}
-			return nil
 		}
-		dragState := func(source string, target *nandFileListRow) {
-			for _, row := range rows {
-				dragging, dropTarget := row.node.path == source, row == target
-				if row.dragging != dragging || row.dropTarget != dropTarget {
-					row.dragging, row.dropTarget = dragging, dropTarget
-					row.Refresh()
+		targetAt := func(position fyne.Position, source string) string {
+			if currentDir != "/" && positionInObject(position, files.up) {
+				return path.Dir(currentDir)
+			}
+			if e, ok := files.entryAt(position); ok && e.dir {
+				target := path.Join(currentDir, e.name)
+				if source == "" || !isSameOrDescendantNandPath(target, source) {
+					return target
 				}
 			}
+			return ""
 		}
 		dragMove := func(source string, position fyne.Position) {
 			if operationRunning {
 				return
 			}
-			dragState(source, rowAt(position, source))
+			files.highlight(targetAt(position, source))
 			if dragPopup == nil {
 				c := fyne.CurrentApp().Driver().CanvasForObject(fileList)
 				if c == nil {
@@ -612,16 +577,16 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			if dragPopup != nil {
 				dragPopup.Hide()
 			}
-			dragState("", nil)
+			files.highlight("")
 			if model.readOnly || operationRunning {
 				return
 			}
-			target := rowAt(position, source)
-			if target == nil {
+			target := targetAt(position, source)
+			if target == "" {
 				return
 			}
 			runOperation("Moving "+path.Base(source)+"…", "Couldn’t move the entry.", func() error {
-				return model.moveEntry(source, target.node.path)
+				return model.moveEntry(source, target)
 			}, func(err error) {
 				if err == nil {
 					selectNode(nandNode{})
@@ -635,33 +600,29 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			if err != nil {
 				return err
 			}
-			nodes := children
-			if !model.readOnly && currentDir != "/" {
-				nodes = append([]nandNode{{name: "Parent folder", path: path.Dir(currentDir), isDir: true, isParent: true}}, children...)
+			nodes = children
+			entries := make([]browserEntry, len(nodes))
+			for i, n := range nodes {
+				entries[i] = browserEntry{name: n.name, dir: n.isDir, size: n.size, detail: formatBytes(n.size)}
 			}
-			rows = make([]*nandFileListRow, 0, len(nodes))
-			objects := make([]fyne.CanvasObject, 0, len(nodes))
-			for i, node := range nodes {
-				row := newNandFileListRow(node, i, node.path == selected.path, model.readOnly,
-					func() {
-						if !operationRunning && !node.isParent {
-							selectNode(node)
-						}
-					}, navigate, dragMove, dragEnd)
-				rows = append(rows, row)
-				objects = append(objects, row)
-			}
-			if len(children) == 0 {
-				objects = append(objects, toolText("This folder is empty."))
-			}
-			listRows.Objects = objects
-			fileList.Refresh()
+			files.show(currentDir, entries)
 			setToolVisible(selection, len(children) != 0)
 			setToolVisible(actions, !model.readOnly || len(children) != 0)
 			updateControls()
 			return nil
 		}
 
+		files.reload = redrawAfterChange
+		if !model.readOnly {
+			files.onDrag = func(e browserEntry, pos fyne.Position, done bool) {
+				source := path.Join(currentDir, e.name)
+				if done {
+					dragEnd(source, pos)
+				} else {
+					dragMove(source, pos)
+				}
+			}
+		}
 		copyProgress := widget.NewProgressBar()
 		copyProgress.Hide()
 		copyIn := func(folder string, files []string) {
@@ -702,7 +663,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			})
 		}
 
-		export := widget.NewButton("Save copy…", func() {
+		export := widget.NewButton("Copy to computer…", func() {
 			node := selected
 			part := model.part
 			opened := model.raw
@@ -723,7 +684,12 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			})
 		})
 		export.Importance = widget.HighImportance
-		actions = container.NewHBox(export)
+		files.onOpen = func(browserEntry) {
+			if !export.Disabled() {
+				export.OnTapped()
+			}
+		}
+		actions = container.New(layout.NewRowWrapLayout(), export)
 		var importButton, newFolder, deleteButton *widget.Button
 		if !model.readOnly {
 			importButton = widget.NewButton("Copy file in…", func() {
@@ -781,30 +747,23 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		}
 
 		back := widget.NewButtonWithIcon("Partitions", theme.NavigateBackIcon(), showPartitions)
-		up := widget.NewButtonWithIcon("Up", theme.MoveUpIcon(), func() { navigate(path.Dir(currentDir)) })
+
 		refreshPageControls = func() {
 			setToolEnabled(closeButton, !operationRunning)
 			setToolEnabled(back, !operationRunning)
-			setToolEnabled(up, !operationRunning && currentDir != "/")
+			files.setBusy(operationRunning)
 			setToolEnabled(export, !operationRunning && selected.path != "" && !selected.isDir)
 			if importButton != nil {
 				setToolEnabled(importButton, !operationRunning)
 				setToolEnabled(newFolder, !operationRunning)
 				setToolEnabled(deleteButton, !operationRunning && selected.path != "")
 			}
-			for _, row := range rows {
-				if row.open != nil {
-					setToolEnabled(row.open, !operationRunning)
-				}
-			}
 		}
 		top := container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
 			dumpHeader(),
 			container.NewHBox(back, widget.NewLabelWithStyle(model.part.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
 		)
-		folderHeader := container.New(layout.NewCustomPaddedLayout(0, controlGap, 0, 0),
-			container.NewBorder(nil, nil, up, nil, currentDirLabel))
-		folderPanel := newSectionPanel(container.NewBorder(folderHeader, nil, nil, nil, listFrame))
+		folderPanel := container.NewVScroll(newSectionPanel(files.content))
 		bottom := container.NewVBox(selection, actions, copyProgress)
 		setPage(container.NewBorder(top, bottom, nil, nil, folderPanel))
 		if err := refreshRows(); err != nil {
@@ -829,8 +788,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 					return
 				}
 				folder := currentDir
-				if row := rowAt(position, ""); row != nil {
-					folder = row.node.path
+				if target := targetAt(position, ""); target != "" {
+					folder = target
 				}
 				copyIn(folder, files)
 			})
@@ -1047,122 +1006,6 @@ func partitionBackendHasMagic(partBackend backend.Storage, part *gpt.Partition, 
 	data := make([]byte, len(info.magicBytes))
 	_, err := partBackend.ReadAt(data, int64(part.Start*512)+info.magicOffset)
 	return err == nil && bytes.Equal(data, info.magicBytes)
-}
-
-func newNandFileListRow(
-	node nandNode,
-	index int,
-	selected bool,
-	readOnly bool,
-	onSelect func(),
-	onOpenDir func(string),
-	onDragMove func(string, fyne.Position),
-	onDragEnd func(string, fyne.Position),
-) *nandFileListRow {
-	row := &nandFileListRow{
-		node:       node,
-		index:      index,
-		selected:   selected,
-		readOnly:   readOnly,
-		onSelect:   onSelect,
-		onDragMove: onDragMove,
-		onDragEnd:  onDragEnd,
-	}
-	if node.isDir && onOpenDir != nil {
-		row.open = widget.NewButtonWithIcon("Open", theme.NavigateNextIcon(), func() { onOpenDir(node.path) })
-	}
-	row.ExtendBaseWidget(row)
-	return row
-}
-
-func (r *nandFileListRow) Tapped(_ *fyne.PointEvent) {
-	if r.onSelect != nil {
-		r.onSelect()
-	}
-}
-
-func (r *nandFileListRow) Dragged(event *fyne.DragEvent) {
-	if r.readOnly || r.node.path == "/" || r.node.isParent {
-		return
-	}
-	r.lastDragPos = event.AbsolutePosition
-	r.hasDragged = true
-	if r.onDragMove != nil {
-		r.onDragMove(r.node.path, event.AbsolutePosition)
-	}
-}
-
-func (r *nandFileListRow) DragEnd() {
-	if !r.hasDragged {
-		return
-	}
-	r.hasDragged = false
-	if r.onDragEnd != nil {
-		r.onDragEnd(r.node.path, r.lastDragPos)
-	}
-}
-
-func (r *nandFileListRow) Cursor() desktop.Cursor {
-	return desktop.PointerCursor
-}
-
-func (r *nandFileListRow) MouseIn(*desktop.MouseEvent) {
-	r.hovered = true
-	r.Refresh()
-}
-
-func (r *nandFileListRow) MouseMoved(*desktop.MouseEvent) {}
-
-func (r *nandFileListRow) MouseOut() {
-	r.hovered = false
-	r.Refresh()
-}
-
-func (r *nandFileListRow) CreateRenderer() fyne.WidgetRenderer {
-	icon := theme.FileIcon()
-	var trailing fyne.CanvasObject
-	switch {
-	case r.node.isParent:
-		icon = theme.NavigateBackIcon()
-	case r.node.isDir:
-		icon = theme.FolderIcon()
-	default:
-		trailing = widget.NewLabelWithStyle(formatBytes(r.node.size), fyne.TextAlignTrailing, fyne.TextStyle{Monospace: true})
-	}
-	if r.open != nil {
-		trailing = r.open
-	}
-	background := canvas.NewRectangle(color.Transparent)
-	background.CornerRadius = fileRowRadius
-	content := newFileRowContent(r.node.name, icon, trailing)
-	renderer := &nandFileListRowRenderer{
-		WidgetRenderer: widget.NewSimpleRenderer(container.NewStack(background, content)),
-		row:            r,
-		background:     background,
-	}
-	renderer.Refresh()
-	return renderer
-}
-
-func (r *nandFileListRowRenderer) Refresh() {
-	r.background.StrokeWidth = 0
-	switch {
-	case r.row.dropTarget:
-		r.background.FillColor = nxkitThemeColor(fileListDropColor)
-	case r.row.dragging:
-		r.background.FillColor = nxkitThemeColor(fileListDragColor)
-	case r.row.selected:
-		r.background.FillColor = nxkitThemeColor(panelSelectionColor)
-		r.background.StrokeColor = nxkitThemeColor(theme.ColorNamePrimary)
-		r.background.StrokeWidth = 1
-	case r.row.hovered:
-		r.background.FillColor = nxkitThemeColor(fileListHoverColor)
-	case r.row.index%2 != 0:
-		r.background.FillColor = nxkitThemeColor(fileListStripeColor)
-	default:
-		r.background.FillColor = color.Transparent
-	}
-	r.WidgetRenderer.Refresh()
 }
 
 func (n *nandExplorerState) children(path string) ([]nandNode, error) {

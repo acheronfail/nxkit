@@ -3,16 +3,11 @@ package gui
 import (
 	"errors"
 	"fmt"
-	"image/color"
-	"path"
 	"strings"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
@@ -82,13 +77,13 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 	}
 
 	directory := initial
-	location := newPathLabel("/" + directory)
+
 	feedback, setFeedback := newActivityStatus(toolText(""))
 	var body *fyne.Container
-	var listing []string
+
 	var revision uint64
 	var opened *dialog.CustomDialog
-	var list *widget.List
+	var files *fileBrowser
 	load := func(folder string) {
 		if t.session != session {
 			return
@@ -100,74 +95,45 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 			return
 		}
 		directory = folder
-		listing = nil
-		list.UnselectAll()
-		list.Refresh()
 		t.update()
 	}
-	list = widget.NewList(func() int { return len(listing) }, func() fyne.CanvasObject {
-		return container.NewBorder(nil, nil, widget.NewIcon(theme.FolderIcon()), nil, newPathLabel(""))
-	}, func(id widget.ListItemID, object fyne.CanvasObject) {
-		setLabel(object.(*fyne.Container).Objects[0].(*widget.Label), listing[id])
-	})
-	list.OnSelected = func(id widget.ListItemID) {
-		if id >= 0 && id < len(listing) {
-			load(path.Join(directory, listing[id]))
-		}
-	}
-	up := widget.NewButtonWithIcon("Up", theme.NavigateBackIcon(), func() {
-		parent := path.Dir(directory)
-		if parent == "." {
-			parent = ""
-		}
-		load(parent)
-	})
+	files = newFileBrowser(4, func(dir string) { load(strings.TrimPrefix(dir, "/")) })
+	files.sortBy.SetOptions([]string{"Name ↑", "Name ↓"})
 	use := widget.NewButton("Use folder", func() {
 		opened.Hide()
 		choose(directory)
 	})
 	use.Importance = widget.HighImportance
-	enter := widget.NewButton("Enter path…", func() {
-		opened.Hide()
-		initial = directory
-		manual()
-	})
 	cancel := widget.NewButton("Cancel", func() { opened.Hide() })
-	space := canvas.NewRectangle(color.Transparent)
-	space.SetMinSize(fyne.NewSize(1, 210))
-	confirmation := container.New(layout.NewCustomPaddedHBoxLayout(controlGap), cancel, use)
-	body = container.NewBorder(container.NewVBox(container.NewBorder(nil, nil, up, nil, location), feedback),
-		switchFooter(confirmation, enter), nil, nil, container.NewStack(space, list))
+	body = container.NewBorder(nil, switchFooter(use, cancel), nil, nil, container.NewVScroll(container.NewVBox(files.content, feedback)))
 	opened = dialog.NewCustomWithoutButtons("Choose an SD folder", body, mainWindow)
-	opened.Resize(fyne.NewSize(min(520, mainWindow.Canvas().Size().Width-12), 350))
+	opened.Resize(fyne.NewSize(min(520, mainWindow.Canvas().Size().Width-12), min(460, mainWindow.Canvas().Size().Height-20)))
 	opened.SetOnClosed(func() {
 		t.folderBrowser = nil
 		setFeedback("", false)
 	})
 	t.folderBrowser = func(s switchlink.Snapshot) {
-		setLabel(location, "/"+directory)
 		connected := t.session == session && s.Connected
-		setToolEnabled(up, connected && directory != "" && !s.Folders.Pending)
-		setToolEnabled(use, connected && !s.Folders.Pending && s.Folders.Error == "" && s.Folders.Revision != 0)
-		setToolEnabled(enter, connected)
-		setToolVisible(list, connected && !s.Folders.Pending)
+		files.setBusy(!connected || s.Folders.Pending)
+		setToolEnabled(use, connected && s.Folders.Path == directory && !s.Folders.Pending && s.Folders.Error == "" && s.Folders.Revision != 0)
 		message := s.Folders.Error
 		switch {
 		case !connected:
 			message = "Waiting for the Switch to reconnect."
 		case s.Folders.Pending:
 			message = "Reading SD folders…"
-		case message == "" && len(s.Folders.Names) == 0:
-			message = "No subfolders"
+
 		}
 		if setFeedback(message, t.session == session && (!connected || s.Folders.Pending)) {
 			body.Refresh()
 		}
 		if connected && !s.Folders.Pending && revision != s.Folders.Revision {
 			revision = s.Folders.Revision
-			listing = s.Folders.Names
-			list.Refresh()
-			list.ScrollToTop()
+			var rows []browserEntry
+			for _, name := range s.Folders.Names {
+				rows = append(rows, browserEntry{name: name, dir: true})
+			}
+			files.show("/"+directory, rows)
 		}
 	}
 	opened.Show()

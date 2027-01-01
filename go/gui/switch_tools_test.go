@@ -281,20 +281,20 @@ func TestSDCardEnablesFileActionsForCurrentListing(t *testing.T) {
 	render()
 	download := findButtonByText(t, pane.region, "Copy to computer…")
 	remove := findButtonByText(t, pane.region, "Delete file…")
-	var list *widget.List
+	var list *browserList
 	visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
-		if browser, ok := object.(*widget.List); ok {
+		if browser, ok := object.(*browserList); ok {
 			list = browser
 		}
 	})
 	require.NotNil(t, list)
 	require.Equal(t, 2, list.Length())
-	row := list.CreateItem().(*fyne.Container)
+	row := list.CreateItem().(*browserRow)
 	list.UpdateItem(0, row)
-	require.Equal(t, theme.FolderIcon(), row.Objects[1].(*widget.Icon).Resource)
+	require.Equal(t, theme.FolderIcon(), row.icon.Resource)
 	list.UpdateItem(1, row)
-	require.Equal(t, theme.FileIcon(), row.Objects[1].(*widget.Icon).Resource)
-	require.Equal(t, "settings.ini", row.Objects[0].(*widget.Label).Text)
+	require.Equal(t, theme.FileIcon(), row.icon.Resource)
+	require.Equal(t, "settings.ini", row.name.Text)
 	checkDisabled := func(disabled bool) {
 		t.Helper()
 		require.Equal(t, disabled, download.Disabled())

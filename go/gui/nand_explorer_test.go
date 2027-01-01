@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,21 +80,21 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	requireTabLabel(t, tab, "PRODINFOF")
 	requireTabLabel(t, tab, "/")
 	require.True(t, findVisibleButtonByText(t, tab, "Up").Disabled())
-	require.True(t, findVisibleButtonByText(t, tab, "Save copy…").Disabled())
+	require.True(t, findVisibleButtonByText(t, tab, "Copy to computer…").Disabled())
 	require.Zero(t, visibleButtonCountByText(tab, "Delete…"))
 	require.Zero(t, visibleButtonCountByText(tab, "Copy file in…"))
 
 	folder := findNandTestRow(t, tab, "/Backups")
 	buttonPosition := fyne.CurrentApp().Driver().AbsolutePositionForObject(folder.open)
 	test.TapCanvas(window.Canvas(), buttonPosition.Add(fyne.NewPos(folder.open.Size().Width/2, folder.open.Size().Height/2)))
-	requireTabLabel(t, tab, "/Backups")
+	requireTabLabel(t, tab, "Backups")
 	logs := findNandTestRow(t, tab, "/Backups/Logs")
 	test.Tap(logs)
 	requireTabLabel(t, tab, "Logs  ·  Folder")
 	test.Tap(logs.open)
-	requireTabLabel(t, tab, "/Backups/Logs")
+	requireTabLabel(t, tab, "Logs")
 	test.Tap(findVisibleButtonByText(t, tab, "Up"))
-	requireTabLabel(t, tab, "/Backups")
+	requireTabLabel(t, tab, "Backups")
 	test.Tap(findVisibleButtonByText(t, tab, "Up"))
 	requireTabLabel(t, tab, "/")
 
@@ -102,14 +103,14 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	filePosition := fyne.CurrentApp().Driver().AbsolutePositionForObject(file)
 	test.TapCanvas(window.Canvas(), filePosition.Add(fyne.NewPos(file.Size().Width/2, file.Size().Height/2)))
 	requireTabLabel(t, tab, "readme.txt  ·  "+formatBytes(int64(len(nandFixtureText))))
-	test.Tap(findVisibleButtonByText(t, tab, "Save copy…"))
+	test.Tap(findVisibleButtonByText(t, tab, "Copy to computer…"))
 	applyUIUpdate(t, updates)
 	extracted, err := os.ReadFile(destination)
 	require.NoError(t, err)
 	require.Equal(t, nandFixtureText, string(extracted))
 
 	destination = dumpPath
-	test.Tap(findVisibleButtonByText(t, tab, "Save copy…"))
+	test.Tap(findVisibleButtonByText(t, tab, "Copy to computer…"))
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, tab, "choose a destination outside the open dump")
 
@@ -138,7 +139,7 @@ func TestNandExplorerReadOnlyOpenBrowseAndExport(t *testing.T) {
 	applyUIUpdate(t, updates)
 	test.Tap(findNandTestRow(t, tab, "/readme.txt"))
 	destination = dumpPath + ".01"
-	test.Tap(findVisibleButtonByText(t, tab, "Save copy…"))
+	test.Tap(findVisibleButtonByText(t, tab, "Copy to computer…"))
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, tab, "choose a destination outside the open dump")
 	test.Tap(findVisibleButtonByText(t, tab, "Close dump"))
@@ -232,16 +233,33 @@ func TestNandExplorerEncryptedPartitionCanBeRetriedAfterAddingKeys(t *testing.T)
 	require.True(t, bytes.Equal(image, actual), "browsing changed the encrypted dump")
 }
 
-func findNandTestRow(t *testing.T, root fyne.CanvasObject, name string) *nandFileListRow {
+func findNandTestRow(t *testing.T, root fyne.CanvasObject, name string) *browserRow {
 	t.Helper()
-	var found *nandFileListRow
-	visitTabWidgets(root, func(obj fyne.CanvasObject) {
-		if row, ok := obj.(*nandFileListRow); ok && row.node.path == name {
-			found = row
+	var row *browserRow
+	var walk func(fyne.CanvasObject)
+	walk = func(o fyne.CanvasObject) {
+		switch v := o.(type) {
+		case *browserRow:
+			if v.index >= 0 && path.Join(v.browser.dir, v.name.Text) == name {
+				row = v
+			}
+		case fyne.Widget:
+			for _, c := range test.WidgetRenderer(v).Objects() {
+				walk(c)
+			}
+		case *fyne.Container:
+			for _, c := range v.Objects {
+				walk(c)
+			}
+		}
+	}
+	visitTabWidgets(root, func(o fyne.CanvasObject) {
+		if l, ok := o.(*browserList); ok {
+			walk(l)
 		}
 	})
-	require.NotNil(t, found, "missing folder or file %s", name)
-	return found
+	require.NotNil(t, row, "missing %s", name)
+	return row
 }
 
 func requireTabLabelContaining(t *testing.T, root fyne.CanvasObject, text string) {
