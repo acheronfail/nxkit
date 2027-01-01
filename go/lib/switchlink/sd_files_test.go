@@ -100,3 +100,46 @@ func TestSDFileOperations(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, post("/folders/2", "ok\nd\tapps\nf\tbé.txt\n").Code)
 	require.ErrorContains(t, s.DeleteSDFile(2, "a.txt"), "select a file")
 }
+
+func TestSDManagement(t *testing.T) {
+	s, mux, err := newSession()
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	request := func(method, path, body string) string {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Less(t, w.Code, 300)
+		return w.Body.String()
+	}
+	base := "/v1/session/" + s.token
+	poll := func() string { return request("GET", base+"/poll", "") }
+	post := func(path, body string) { request("POST", base+path, body) }
+	request("POST", "/v1/pair/"+s.pairCode, "protocol=1&sdfiles=1&sdmanage=1")
+	require.Equal(t, "catalog 1", poll())
+	require.NoError(t, s.BrowseFolders("switch"))
+	const listing = "ok\nd\t0\t0\tapps\nf\t512\t12345\tsettings.ini\n"
+	require.Equal(t, "sd-list2 1\nswitch", poll())
+	post("/folders/1", listing)
+	require.Equal(t, SDEntry{Name: "settings.ini", Size: 512, Modified: 12345}, s.Snapshot().Folders.Entries[1])
+	require.Error(t, s.MoveSDEntry(1, "apps", "switch/APPS/sub"))
+	require.Error(t, s.CreateSDFolder(1, "../invalid"))
+	require.Error(t, s.RenameSDEntry(1, "apps", "SETTINGS.ini"))
+	require.Error(t, s.RenameSDEntry(1, "missing", "new"))
+	require.NoError(t, s.CreateSDFolder(1, "New folder"))
+	require.Equal(t, "sd-edit 1\n\nswitch/New folder", poll())
+	post("/jobs/1/status", "state=complete")
+	require.Equal(t, "sd-list2 2\nswitch", poll())
+	post("/folders/2", listing)
+	require.Error(t, s.MoveSDEntry(1, "apps", ""))
+	require.NoError(t, s.MoveSDEntry(2, "apps", ""))
+	require.Equal(t, "sd-edit 2\nswitch/apps\napps", poll())
+	post("/jobs/2/status", "state=complete")
+	post("/folders/3", listing)
+	require.NoError(t, s.RenameSDEntry(3, "settings.ini", "new.ini"))
+	require.Equal(t, "sd-edit 3\nswitch/settings.ini\nswitch/new.ini", poll())
+	post("/jobs/3/status", "state=complete")
+	post("/folders/4", "ok\nf\twrong\t0\tfile\n")
+	require.NotEmpty(t, s.Snapshot().Folders.Error)
+}

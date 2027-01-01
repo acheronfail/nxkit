@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -59,6 +60,9 @@ func (b *fileBrowser) choose(i int, mod fyne.KeyModifier) {
 	}
 	b.list.Refresh()
 	text := b.summary
+	if len(b.chosen) == 1 && e.modified > 0 {
+		text = "Modified " + time.Unix(e.modified, 0).Format("2 Jan 2006, 15:04")
+	}
 	if len(b.chosen) > 1 {
 		text = fmt.Sprintf("%d selected", len(b.chosen))
 	}

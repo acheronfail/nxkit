@@ -35,9 +35,12 @@ type folderSource struct {
 // CopyFolder sends a directory tree under its original name. Archive makes the
 // Switch expose the top-level folder as one file made of its numbered parts.
 func (s *Session) CopyFolder(path, folder string, archive bool) error {
-	name := filepath.Base(path)
+	return s.CopyFolderAs(path, folder, filepath.Base(path), archive)
+}
+
+func (s *Session) CopyFolderAs(path, folder, name string, archive bool) error {
 	destination := sdCopyDestination(folder, name)
-	if !validSDPath(destination) {
+	if filepath.Base(name) != name || !validSDPath(destination) {
 		return errors.New("enter an SD folder with a valid path and choose a folder with a valid name")
 	}
 	root, err := os.OpenRoot(path)

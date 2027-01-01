@@ -258,7 +258,7 @@ std::string deviceInfo() {
                   (version >> 8) & 255, version & 255);
     return std::string("protocol=1&version=") + ui::version + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
-        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&rollback=1&launchreset=1&saves=1&sdfiles=1&disconnect=1";
+        "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&rollback=1&launchreset=1&saves=1&sdfiles=1&sdmanage=1&disconnect=1";
 }
 
 bool sendStatus(SessionClient& http, const std::string& url, const Status& event, std::string& response) {
@@ -1056,19 +1056,21 @@ void runSession(SessionClient& http, const std::string& base, SessionUI& pad, co
                     std::string reply;
                     long code = 0;
                     http.post(url, info, form, nullptr, reply, code);
-                } else if (action.substr(0, 8) == "folders " || action.substr(0, 8) == "sd-list ") {
+                } else if (action.substr(0, 8) == "folders " || action.substr(0, 8) == "sd-list " || action.substr(0, 9) == "sd-list2 ") {
                     const bool includeFiles = action.front() == 's';
-                    action.remove_prefix(8);
+                    const bool metadata = action.substr(0, 9) == "sd-list2 ";
+                    action.remove_prefix(metadata ? 9 : 8);
                     const auto newline = action.find('\n');
                     if (newline != std::string_view::npos && idNumber(action.substr(0, newline), id)) {
-                        const auto listing = nxkit::listSdEntries(action.substr(newline + 1), includeFiles);
+                        const auto listing = nxkit::listSdEntries(action.substr(newline + 1), includeFiles, metadata);
                         std::string reply;
                         long code = 0;
                         http.post(base + "/folders/" + std::to_string(id), listing, text, nullptr, reply, code);
                     }
-                } else if (action.substr(0, 12) == "sd-download " || action.substr(0, 10) == "sd-delete ") {
+                } else if (action.substr(0, 12) == "sd-download " || action.substr(0, 10) == "sd-delete " || action.substr(0, 8) == "sd-edit ") {
                     const bool download = action.substr(0, 12) == "sd-download ";
-                    action.remove_prefix(download ? 12 : 10);
+                    const bool edit = action.substr(0, 8) == "sd-edit ";
+                    action.remove_prefix(download ? 12 : edit ? 8 : 10);
                     const auto newline = action.find('\n');
                     if (newline != std::string_view::npos && idNumber(action.substr(0, newline), id)) {
                         const auto job = base + "/jobs/" + std::to_string(id);
@@ -1078,15 +1080,15 @@ void runSession(SessionClient& http, const std::string& base, SessionUI& pad, co
                             pendingResult = downloadSDFile(http, job, path, pad);
                         } else {
                             pendingResult = {};
-                            pendingResult.phase = "sd-delete";
+                            pendingResult.phase = edit ? "sd-edit" : "sd-delete";
                             std::string reply;
                             if (sendStatus(http, job + "/status", pendingResult, reply) && reply == "continue") {
-                                pendingResult.message = nxkit::deleteSdFile(path);
+                                pendingResult.message = edit ? nxkit::editSdEntry(path) : nxkit::deleteSdFile(path);
                                 pendingResult.state = pendingResult.message.empty() ? "complete" : "failed";
-                                if (pendingResult.message.empty()) pendingResult.message = "File deleted from the SD card";
+                                if (pendingResult.message.empty()) pendingResult.message = edit ? "SD card updated" : "File deleted from the SD card";
                             } else {
                                 pendingResult.state = "failed";
-                                pendingResult.message = "Lost the connection to NXKit before deleting the file";
+                                pendingResult.message = "Lost the connection to NXKit before updating the SD card";
                             }
                         }
                         pendingResultUrl = job + "/status";

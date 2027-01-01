@@ -17,18 +17,21 @@ const (
 )
 
 func (s *Session) CopyFile(path, folder string) error {
-	return s.copyFile(path, folder, "copy")
+	return s.CopyFileAs(path, folder, filepath.Base(path))
 }
 
 // ReplaceFile sends a file and allows the companion to replace a file at the destination.
 func (s *Session) ReplaceFile(path, folder string) error {
-	return s.copyFile(path, folder, "copy-replace")
+	return s.copyFile(path, folder, filepath.Base(path), "copy-replace")
 }
 
-func (s *Session) copyFile(path, folder, action string) error {
-	name := filepath.Base(path)
+func (s *Session) CopyFileAs(path, folder, name string) error {
+	return s.copyFile(path, folder, name, "copy")
+}
+
+func (s *Session) copyFile(path, folder, name, action string) error {
 	destination := sdCopyDestination(folder, name)
-	if !validSDPath(destination) {
+	if strings.Contains(name, "/") || !validSDPath(destination) {
 		return errors.New("enter an SD folder with a valid path and choose a file with a valid filename")
 	}
 	pkg, err := openTransferParts(name, []string{path}, true)
@@ -110,6 +113,12 @@ func jobLabel(action string) string {
 		return "Folder copy"
 	case "sd-download":
 		return "File download"
+	case "sd-mkdir":
+		return "Create folder"
+	case "sd-rename":
+		return "Rename"
+	case "sd-move":
+		return "Move"
 	case "sd-delete":
 		return "File deletion"
 	case "update":

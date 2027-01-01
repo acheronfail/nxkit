@@ -198,7 +198,7 @@ std::string companionPath(const char* argv0) {
     return "switch/nxkit-companion.nro";
 }
 
-std::string listSdEntries(std::string_view relativePath, bool includeFiles) {
+std::string listSdEntries(std::string_view relativePath, bool includeFiles, bool metadata) {
     constexpr auto cannotList = "error\nCould not list this SD card folder.";
     if (!relativePath.empty() && !validPath(relativePath)) return cannotList;
     const std::string directory = "sdmc:/" + std::string(relativePath);
@@ -209,6 +209,7 @@ std::string listSdEntries(std::string_view relativePath, bool includeFiles) {
         return cannotList;
     }
     const auto prefix = directory + (relativePath.empty() ? "" : "/");
+    auto* fs = metadata ? fsdevGetDeviceFileSystem("sdmc") : nullptr;
     std::string listing = "ok\n";
     while (true) {
         errno = 0;
@@ -218,18 +219,38 @@ std::string listSdEntries(std::string_view relativePath, bool includeFiles) {
             break;
         }
         const std::string_view name(entry->d_name);
+        if (name == "." || name == "..") continue;
         if (!validPath(name) || name.find('/') != std::string_view::npos ||
-            (!relativePath.empty() && relativePath.size() + 1 + name.size() > 384)) continue;
+            (!relativePath.empty() && relativePath.size() + 1 + name.size() > 384)) {
+            if (!metadata) continue;
+            listing = "error\nA path in this folder is too long or unsupported.";
+            break;
+        }
         bool folder = entry->d_type == DT_DIR, file = entry->d_type == DT_REG;
-        if (entry->d_type == DT_UNKNOWN) {
-            struct stat information{};
+        struct stat information{};
+        if (metadata || entry->d_type == DT_UNKNOWN) {
             const auto path = prefix + std::string(name);
-            if (lstat(path.c_str(), &information) != 0) continue;
+            if (lstat(path.c_str(), &information) != 0) {
+                if (!metadata) continue;
+                listing = cannotList;
+                break;
+            }
             folder = S_ISDIR(information.st_mode);
             file = S_ISREG(information.st_mode);
         }
         if (!folder && !(includeFiles && file)) continue;
         if (includeFiles) listing += folder ? "d\t" : "f\t";
+        if (metadata) {
+            listing += std::to_string(file ? information.st_size : 0) + "\t";
+            u64 modified = information.st_mtime > 0 ? information.st_mtime : 0;
+            if (!modified && fs && hosversionAtLeast(3, 0, 0)) {
+                FsTimeStampRaw stamp{};
+                const auto path = prefix.substr(5) + std::string(name);
+                if (R_SUCCEEDED(fsFsGetFileTimeStampRaw(fs, path.c_str(), &stamp)) && stamp.is_valid)
+                    modified = stamp.modified;
+            }
+            listing += std::to_string(modified) + "\t";
+        }
         listing.append(name);
         listing += '\n';
         if (listing.size() > 256 * 1024) {
@@ -239,6 +260,34 @@ std::string listSdEntries(std::string_view relativePath, bool includeFiles) {
     }
     closedir(dir);
     return listing;
+}
+
+// An empty source creates a directory. Renames and moves never replace a target.
+std::string editSdEntry(std::string_view request) {
+    const auto split = request.find('\n');
+    if (split == std::string_view::npos) return "Invalid SD operation";
+    const auto source = request.substr(0, split);
+    const auto target = request.substr(split + 1);
+    if (!validPath(target) || (!source.empty() && !validPath(source))) return "Invalid SD card path";
+    const auto destination = "sdmc:/" + std::string(target);
+    struct stat info{};
+    if (lstat(destination.c_str(), &info) == 0) return "An item with that name already exists";
+    if (errno != ENOENT) return "Could not check the SD destination";
+    if (source.empty()) {
+        if (mkdir(destination.c_str(), 0777) != 0) return "Could not create the SD folder";
+    } else {
+        const auto original = "sdmc:/" + std::string(source);
+        if (lstat(original.c_str(), &info) != 0 || !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode)))
+            return "The selected item is no longer available";
+        auto* fs = fsdevGetDeviceFileSystem("sdmc");
+        if (!fs) return "Could not access the SD card";
+        const auto from = original.c_str() + 5; // Drop "sdmc:" and keep the leading slash.
+        const auto to = destination.c_str() + 5;
+        const auto result = S_ISDIR(info.st_mode) ? fsFsRenameDirectory(fs, from, to)
+                                                  : fsFsRenameFile(fs, from, to);
+        if (R_FAILED(result)) return "Could not move the item. Check that the destination folder exists.";
+    }
+    return {};
 }
 
 std::string deleteSdFile(std::string_view relativePath) {

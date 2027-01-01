@@ -38,6 +38,7 @@ type Device struct {
 	FileReplace bool
 	FolderCopy  bool
 	SDFiles     bool
+	SDManage    bool
 	Storage     bool
 	Artwork     bool
 	Deletion    bool
@@ -62,6 +63,7 @@ type Job struct {
 	Canceling         bool
 	PendingFirmware   string
 	dispatched        bool
+	sdSource          string
 	Versions          UpdateRollback
 	LaunchWarning     string
 	launchReply       string
@@ -406,7 +408,7 @@ func (s *Session) Cancel() {
 	if !s.job.Active() {
 		return
 	}
-	if (s.job.Action == "delete" || s.job.Action == "rollback" || s.job.Action == "reset-version" || s.job.Action == "sd-delete") && s.job.dispatched {
+	if (s.job.Action == "delete" || s.job.Action == "rollback" || s.job.Action == "reset-version" || s.job.Action == "sd-delete" || s.job.sdEdit()) && s.job.dispatched {
 		return
 	}
 	if s.job.dispatched {
@@ -460,9 +462,10 @@ func (s *Session) attachPeer(r *http.Request) {
 		Version: oneLine(r.PostFormValue("version"), 48), Firmware: oneLine(r.PostFormValue("firmware"), 48),
 		Mode: oneLine(r.PostFormValue("mode"), 24), FileCopy: r.PostFormValue("filecopy") == "1",
 		FolderCopy: r.PostFormValue("foldercopy") == "1", FileReplace: r.PostFormValue("filereplace") == "1",
-		SDFiles: r.PostFormValue("sdfiles") == "1",
-		Storage: r.PostFormValue("storage") == "1",
-		Artwork: r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
+		SDManage: r.PostFormValue("sdmanage") == "1" && r.PostFormValue("sdfiles") == "1",
+		SDFiles:  r.PostFormValue("sdfiles") == "1",
+		Storage:  r.PostFormValue("storage") == "1",
+		Artwork:  r.PostFormValue("artwork") == "1", Deletion: r.PostFormValue("deletion") == "1",
 		Rollback:    r.PostFormValue("rollback") == "1",
 		LaunchReset: r.PostFormValue("launchreset") == "1",
 		SaveBackups: r.PostFormValue("saves") == "1",
@@ -520,6 +523,8 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, "reset-version %d %d %s\n%d %s %s", s.job.ID, s.catalogResult, s.job.Target, current.Version, current.Storage, current.Kind)
 		case "delete":
 			fmt.Fprintf(w, "delete %d %d %s", s.job.ID, s.catalogResult, s.job.Target)
+		case "sd-mkdir", "sd-rename", "sd-move":
+			fmt.Fprintf(w, "sd-edit %d\n%s\n%s", s.job.ID, s.job.sdSource, s.job.Target)
 		case "sd-download", "sd-delete":
 			fmt.Fprintf(w, "%s %d\n%s", s.job.Action, s.job.ID, s.job.Target)
 		default:
@@ -531,6 +536,9 @@ func (s *Session) poll(w http.ResponseWriter, _ *http.Request) {
 		command := "folders"
 		if s.device.SDFiles {
 			command = "sd-list"
+			if s.device.SDManage {
+				command = "sd-list2"
+			}
 		}
 		fmt.Fprintf(w, "%s %d\n%s", command, s.folders.Revision, s.folders.Path)
 	case s.inspection.Pending:
@@ -697,7 +705,7 @@ func (s *Session) status(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.device.SDFiles && s.folders.Revision != 0 {
 			switch s.job.Action {
-			case "copy", "copy-replace", "copy-folder", "update", "sd-delete":
+			case "copy", "copy-replace", "copy-folder", "update", "sd-delete", "sd-mkdir", "sd-rename", "sd-move":
 				s.folders = FolderListing{Revision: s.folders.Revision + 1, Pending: true, Path: s.folders.Path}
 			}
 		}

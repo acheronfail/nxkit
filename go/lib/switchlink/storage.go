@@ -41,8 +41,9 @@ type FolderListing struct {
 }
 
 type SDEntry struct {
-	Name     string
-	IsFolder bool
+	Name           string
+	IsFolder       bool
+	Size, Modified int64
 }
 
 func ValidSDFolder(path string) bool { return path == "" || validSDPath(path) }
@@ -178,10 +179,29 @@ func (s *Session) reportFolders(w http.ResponseWriter, r *http.Request) {
 			}
 			for line := range strings.SplitSeq(entries, "\n") {
 				kind, name, ok := strings.Cut(line, "\t")
-				if !ok || (kind != "d" && kind != "f") || strings.Contains(name, "/") || !validSDPath(prefix+name) {
+				if line == "" {
 					continue
 				}
-				s.folders.Entries = append(s.folders.Entries, SDEntry{Name: name, IsFolder: kind == "d"})
+				entry := SDEntry{IsFolder: kind == "d"}
+				if s.device.SDManage {
+					size, rest, hasSize := strings.Cut(name, "\t")
+					modified, leaf, hasDate := strings.Cut(rest, "\t")
+					var se, me error
+					entry.Size, se = strconv.ParseInt(size, 10, 64)
+					entry.Modified, me = strconv.ParseInt(modified, 10, 64)
+					ok = ok && hasSize && hasDate && se == nil && me == nil && entry.Size >= 0 && entry.Modified >= 0
+					name = leaf
+				}
+				if !ok || (kind != "d" && kind != "f") || strings.Contains(name, "/") || !validSDPath(prefix+name) {
+					if s.device.SDManage {
+						s.folders.Error = "Incomplete SD folder listing. Refresh the folder."
+						s.folders.Entries = nil
+						break
+					}
+					continue
+				}
+				entry.Name = name
+				s.folders.Entries = append(s.folders.Entries, entry)
 			}
 			slices.SortFunc(s.folders.Entries, func(a, b SDEntry) int {
 				if a.IsFolder != b.IsFolder {

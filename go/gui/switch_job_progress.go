@@ -3,6 +3,7 @@ package gui
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -135,6 +136,8 @@ func switchJobState(job switchlink.Job, connected bool) (string, fileToolPhase, 
 			phase = "Removing update…"
 		case "delete":
 			phase = "Deleting title…"
+		case "sd-edit":
+			phase = "Updating SD card…"
 		case "sd-delete":
 			phase = "Deleting file…"
 		case "sd-download":
@@ -211,11 +214,11 @@ func (t *switchTools) fileFeedback(pane *fileToolPane) fyne.CanvasObject {
 	sdPanel, renderSD := t.sdFileProgress()
 	panel := container.NewStack(transferPanel, sdPanel)
 	matches := func(action string) bool {
-		return action == "copy" || action == "copy-replace" || action == "copy-folder" || action == "sd-download" || action == "sd-delete"
+		return action == "copy" || action == "copy-replace" || action == "copy-folder" || strings.HasPrefix(action, "sd-")
 	}
 	return t.addJobFeedback(pane, matches, panel, func(s switchlink.Snapshot) {
 		job := s.Job
-		sdAction := job.Action == "sd-download" || job.Action == "sd-delete"
+		sdAction := strings.HasPrefix(job.Action, "sd-")
 		changed := sdPanel.Visible() != sdAction
 		setToolVisible(sdPanel, sdAction)
 		setToolVisible(transferPanel, !sdAction)

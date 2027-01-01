@@ -23,11 +23,12 @@ import (
 // Rows keep their original index even while sorted or filtered. File operations
 // must resolve against the listing that supplied the row, never its position.
 type browserEntry struct {
-	name   string
-	dir    bool
-	size   int64
-	detail string
-	index  int
+	name     string
+	dir      bool
+	size     int64
+	modified int64
+	detail   string
+	index    int
 }
 
 type browserLocation struct {
@@ -273,6 +274,14 @@ func (b *fileBrowser) filter() {
 				return -1
 			}
 			return 1
+		}
+		if mode == 5 || mode == 6 {
+			if d := cmp.Compare(a.modified, c.modified); d != 0 {
+				if mode == 5 {
+					return -d
+				}
+				return d
+			}
 		}
 		if !a.dir {
 			switch mode {

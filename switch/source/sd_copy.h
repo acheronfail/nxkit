@@ -9,7 +9,8 @@
 namespace nxkit {
 
 std::string companionPath(const char* argv0);
-std::string listSdEntries(std::string_view relativePath, bool includeFiles);
+std::string listSdEntries(std::string_view relativePath, bool includeFiles, bool metadata = false);
+std::string editSdEntry(std::string_view request);
 std::string deleteSdFile(std::string_view relativePath);
 std::string sendSdFile(std::string_view relativePath, std::string& digest,
                        const std::function<bool(uint64_t, uint64_t)>& progress,
