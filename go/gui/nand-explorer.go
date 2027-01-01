@@ -492,23 +492,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 		var dragPopup *widget.PopUp
 		var dragPopupIcon *widget.Icon
 		var dragPopupLabel *widget.Label
-		selection := widget.NewLabel("Select a file to copy it to your computer.")
-		selection.Truncation = fyne.TextTruncateEllipsis
-		selection.Selectable = true
-
 		selectNode := func(node nandNode) {
 			selected = node
-			selection.TextStyle.Monospace = node.path != ""
-			switch {
-			case len(files.chosen) > 1:
-				selection.SetText(fmt.Sprintf("%d items selected", len(files.chosen)))
-			case node.path == "":
-				selection.SetText("Select a file to copy it to your computer.")
-			case node.isDir:
-				selection.SetText(node.name + "  ·  Folder")
-			default:
-				selection.SetText(node.name + "  ·  " + formatBytes(node.size))
-			}
 			updateControls()
 		}
 		navigate := func(next string) {
@@ -610,7 +595,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 				entries[i] = browserEntry{name: n.name, dir: n.isDir, size: n.size, detail: formatBytes(n.size)}
 			}
 			files.show(currentDir, entries)
-			setToolVisible(selection, len(children) != 0)
+
 			setToolVisible(actions, !model.readOnly || len(children) != 0)
 			updateControls()
 			return nil
@@ -667,7 +652,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			})
 		}
 
-		export := widget.NewButton("Copy to computer…", func() {
+		export := newBrowserCopyButton(func() {
 			node := selected
 			part := model.part
 			opened := model.raw
@@ -716,14 +701,12 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 				})
 			})
 		})
-		export.Importance = widget.HighImportance
 		files.multi = deps.chooseFolder != nil
 		files.onOpen = func(browserEntry) {
 			if !export.Disabled() {
 				export.OnTapped()
 			}
 		}
-		actions = container.New(layout.NewRowWrapLayout(), export)
 		var importButton, newFolder, deleteButton *widget.Button
 		if !model.readOnly {
 			importButton = widget.NewButton("Copy file in…", func() {
@@ -775,9 +758,9 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 				}, mainWindow)
 			})
 			deleteButton.Importance = widget.DangerImportance
-			actions.Add(importButton)
-			actions.Add(newFolder)
-			actions.Add(deleteButton)
+			actions = switchFooter(export, importButton, newFolder, deleteButton)
+		} else {
+			actions = switchFooter(export)
 		}
 
 		files.actions = []*widget.Button{export, importButton, newFolder, deleteButton}
@@ -798,9 +781,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			dumpHeader(),
 			container.NewHBox(back, widget.NewLabelWithStyle(model.part.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
 		)
-		folderPanel := container.NewVScroll(newSectionPanel(files.content))
-		bottom := container.NewVBox(selection, actions, copyProgress)
-		setPage(container.NewBorder(top, bottom, nil, nil, folderPanel))
+		folderPanel := newSectionPanel(container.NewVBox(files.content, actions, copyProgress))
+		setPage(container.NewBorder(top, nil, nil, nil, container.NewVScroll(container.NewVBox(folderPanel))))
 		if err := refreshRows(); err != nil {
 			setStatus("Couldn’t read the partition root. " + err.Error())
 		}

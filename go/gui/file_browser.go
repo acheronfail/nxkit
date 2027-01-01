@@ -16,8 +16,6 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
 )
 
 // Rows keep their original index even while sorted or filtered. File operations
@@ -45,7 +43,12 @@ type fileBrowser struct {
 	content                          *fyne.Container
 	list                             *browserList
 	search                           *widget.Entry
-	sortBy                           *widget.Select
+	columns                          []browserColumn
+	order                            browserColumn
+	desc                             bool
+	header                           *fyne.Container
+	headings                         map[browserColumn]*widget.Button
+	trail                            *container.Scroll
 	crumbs                           *fyne.Container
 	back, forward, up, edit, refresh *widget.Button
 	status                           *widget.Label
@@ -87,9 +90,7 @@ func newFileBrowser(rows int, navigate func(string)) *fileBrowser {
 	clearSearch := widget.NewButtonWithIcon("", theme.ContentClearIcon(), func() { b.search.SetText("") })
 	clearSearch.Importance = widget.LowImportance
 	b.search.ActionItem = clearSearch
-	b.sortBy = widget.NewSelect([]string{"Name ↑", "Name ↓", "Type", "Size ↓", "Size ↑"}, nil)
-	b.sortBy.SetSelectedIndex(0)
-	b.sortBy.OnChanged = func(string) { b.filter() }
+	b.header = container.NewStack()
 	b.status = toolText("")
 	b.status.Importance = widget.LowImportance
 	b.list = &browserList{browser: b}
@@ -101,13 +102,15 @@ func newFileBrowser(rows int, navigate func(string)) *fileBrowser {
 	b.rowHeight = b.list.CreateItem().MinSize().Height + theme.Padding()
 	b.list.OnSelected = func(i int) { b.list.UnselectAll(); b.selectIndex(i) }
 	b.height = canvas.NewRectangle(color.Transparent)
-	b.frame = newFileListFrame(container.NewStack(b.height, container.NewThemeOverride(b.list, browserTheme{theme.Current()})))
+	body := container.NewStack(b.height, container.NewThemeOverride(b.list, browserTheme{theme.Current()}))
+	b.frame = newFileListFrame(container.NewBorder(container.NewVBox(b.header, subtleRule()), nil, nil, nil, body))
+	b.setColumns(byName, byType, bySize)
 	b.content = container.New(layout.NewCustomPaddedVBoxLayout(controlGap))
 	if navigate != nil {
 		b.back = widget.NewButton("Back", func() { b.travel(-1) })
 		b.forward = widget.NewButton("Forward", func() { b.travel(1) })
 		b.up = widget.NewButtonWithIcon("Up", theme.MoveUpIcon(), func() { b.goTo(path.Dir(b.dir)) })
-		b.edit = widget.NewButton("Enter path…", b.enterPath)
+		b.edit = widget.NewButton("Path…", b.enterPath)
 		b.refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
 			if b.reload != nil {
 				b.reload()
@@ -115,13 +118,12 @@ func newFileBrowser(rows int, navigate func(string)) *fileBrowser {
 		})
 		b.refresh.Hide()
 		b.crumbs = container.NewHBox()
-		b.content.Add(container.NewBorder(nil, nil, container.NewHBox(b.back, b.forward, b.up), container.NewHBox(b.edit, b.refresh)))
-		trail := container.NewHScroll(b.crumbs)
-		trail.SetMinSize(fyne.NewSize(0, 34))
-		b.content.Add(trail)
+		b.trail = container.NewHScroll(b.crumbs)
+		b.trail.SetMinSize(fyne.NewSize(55, 34))
+		b.content.Add(container.NewBorder(nil, nil, container.NewHBox(b.back, b.forward, b.up), container.NewHBox(b.edit, b.refresh), b.trail))
 		b.updateNav()
 	}
-	b.content.Add(container.NewBorder(nil, nil, nil, b.sortBy, b.search))
+	b.content.Add(b.search)
 	b.content.Add(b.frame)
 	b.content.Add(b.status)
 	return b
@@ -192,7 +194,7 @@ func (b *fileBrowser) setBusy(busy bool) {
 	}
 	b.busy = busy
 	setToolEnabled(b.search, !busy)
-	setToolEnabled(b.sortBy, !busy)
+	b.updateHeadings()
 	b.updateNav()
 	b.list.Refresh()
 }
@@ -228,6 +230,7 @@ func (b *fileBrowser) show(dir string, entries []browserEntry) {
 			}
 		}
 		b.updateNav()
+		b.trail.ScrollToOffset(fyne.NewPos(max(0, b.crumbs.MinSize().Width-b.trail.Size().Width), 0))
 	}
 	b.entries = entries
 	for i := range entries {
@@ -266,44 +269,7 @@ func (b *fileBrowser) filter() {
 			b.visible = append(b.visible, e)
 		}
 	}
-	names := collate.New(language.Und, collate.Numeric, collate.IgnoreCase)
-	mode := b.sortBy.SelectedIndex()
-	slices.SortStableFunc(b.visible, func(a, c browserEntry) int {
-		if a.dir != c.dir {
-			if a.dir {
-				return -1
-			}
-			return 1
-		}
-		if mode == 5 || mode == 6 {
-			if d := cmp.Compare(a.modified, c.modified); d != 0 {
-				if mode == 5 {
-					return -d
-				}
-				return d
-			}
-		}
-		if !a.dir {
-			switch mode {
-			case 2:
-				if d := names.CompareString(path.Ext(a.name), path.Ext(c.name)); d != 0 {
-					return d
-				}
-			case 3, 4:
-				if d := cmp.Compare(a.size, c.size); d != 0 {
-					if mode == 3 {
-						return -d
-					}
-					return d
-				}
-			}
-		}
-		d := names.CompareString(a.name, c.name)
-		if mode == 1 {
-			return -d
-		}
-		return d
-	})
+	b.sortEntries()
 	n := len(b.visible)
 	b.height.SetMinSize(fyne.NewSize(0, float32(min(b.rows, n))*b.rowHeight))
 	setToolVisible(b.frame, n > 0)
@@ -409,39 +375,69 @@ type browserRow struct {
 	drag *browserEntry
 	last fyne.Position
 	widget.BaseWidget
-	browser      *fileBrowser
-	index        int
-	name, detail *widget.Label
-	icon         *widget.Icon
-	open         *widget.Button
-	bg           *canvas.Rectangle
+	browser                      *fileBrowser
+	index                        int
+	name, detail, kind, modified *widget.Label
+	typeCell, dateCell, sizeCell *fyne.Container
+	icon                         *widget.Icon
+	open                         *widget.Button
+	bg                           *canvas.Rectangle
 }
 
 func newBrowserRow(b *fileBrowser) *browserRow {
 	r := &browserRow{browser: b, index: -1, name: newPathLabel(""), detail: widget.NewLabel(""), icon: widget.NewIcon(theme.FileIcon()), bg: canvas.NewRectangle(color.Transparent)}
 	r.name.Selectable = false
 	r.detail.TextStyle.Monospace = true
+	r.detail.Alignment = fyne.TextAlignTrailing
+	r.detail.Truncation = fyne.TextTruncateEllipsis
+	r.kind = widget.NewLabel("")
+	r.modified = widget.NewLabel("")
+	r.kind.Truncation = fyne.TextTruncateEllipsis
+	r.modified.Truncation = fyne.TextTruncateEllipsis
+	r.typeCell = browserCell(byType, r.kind)
+	r.dateCell = browserCell(byModified, r.modified)
 	r.open = widget.NewButtonWithIcon("Open", theme.NavigateNextIcon(), func() { b.open(r.index) })
 	r.open.IconPlacement = widget.ButtonIconTrailingText
 	r.open.Importance = widget.LowImportance
+	r.sizeCell = browserCell(bySize, container.NewStack(r.detail, r.open))
 	r.ExtendBaseWidget(r)
+	r.syncColumns()
 	return r
 }
 func (r *browserRow) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(container.NewStack(r.bg, fileRowContent(r.name, r.icon, container.NewStack(r.detail, r.open))))
+	return widget.NewSimpleRenderer(container.NewStack(r.bg, fileRowContent(r.name, r.icon, container.NewHBox(r.typeCell, r.dateCell, r.sizeCell))))
 }
+func (r *browserRow) syncColumns() {
+	cols := r.browser.columns
+	showDate, showType := slices.Contains(cols, byModified), slices.Contains(cols, byType)
+	if r.dateCell.Visible() != showDate || r.typeCell.Visible() != showType {
+		setToolVisible(r.dateCell, showDate)
+		setToolVisible(r.typeCell, showType)
+		if r.index >= 0 {
+			r.Refresh()
+		}
+	}
+}
+
 func (r *browserRow) bind(i int) {
 	b := r.browser
 	e := b.visible[i]
 	r.index = i
 	setLabel(r.name, e.name)
-	setLabel(r.detail, e.detail)
+	setLabel(r.detail, formatBytes(e.size))
+	r.syncColumns()
+	setLabel(r.kind, e.kind())
+	date := "—"
+	if e.modified > 0 {
+		date = time.Unix(e.modified, 0).Format("02 Jan 2006")
+	}
+	setLabel(r.modified, date)
 	if e.dir {
 		r.icon.SetResource(theme.FolderIcon())
 	} else {
 		r.icon.SetResource(theme.FileIcon())
 	}
-	setToolVisible(r.detail, !e.dir)
+	setToolVisible(r.detail, !e.dir && slices.Contains(b.columns, bySize))
 	setToolVisible(r.open, e.dir)
 	setToolEnabled(r.open, !b.busy)
 	r.bg.FillColor = color.Transparent

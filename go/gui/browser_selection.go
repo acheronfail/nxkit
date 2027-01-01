@@ -60,8 +60,16 @@ func (b *fileBrowser) choose(i int, mod fyne.KeyModifier) {
 	}
 	b.list.Refresh()
 	text := b.summary
-	if len(b.chosen) == 1 && e.modified > 0 {
-		text = "Modified " + time.Unix(e.modified, 0).Format("2 Jan 2006, 15:04")
+	if len(b.chosen) == 1 {
+		text = e.name
+		if e.dir {
+			text += "  ·  Folder"
+		} else if e.detail != "" {
+			text += "  ·  " + e.detail
+		}
+		if e.modified > 0 {
+			text += "  ·  Modified " + time.Unix(e.modified, 0).Format("2 Jan 2006, 15:04")
+		}
 	}
 	if len(b.chosen) > 1 {
 		text = fmt.Sprintf("%d selected", len(b.chosen))

@@ -98,7 +98,7 @@ func (t *switchTools) chooseSDFolder(initial string, choose func(string)) {
 		t.update()
 	}
 	files = newFileBrowser(4, func(dir string) { load(strings.TrimPrefix(dir, "/")) })
-	files.sortBy.SetOptions([]string{"Name ↑", "Name ↓"})
+	files.setColumns(byName)
 	use := widget.NewButton("Use folder", func() {
 		opened.Hide()
 		choose(directory)

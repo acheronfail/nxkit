@@ -134,7 +134,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		install.activate()
 		install.drop(v.path)
 	})
-	save := widget.NewButtonWithIcon("Copy to computer…", theme.DocumentSaveIcon(), func() {
+	save := newBrowserCopyButton(func() {
 		if v.selected < 0 || v.selected >= len(v.visible) {
 			return
 		}
@@ -292,7 +292,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 		setToolEnabled(reload, !busy)
 		setToolEnabled(v.partitions, !busy)
 		v.files.setBusy(busy)
-		setToolVisible(save, v.selected >= 0 && deps.saveFile != nil)
+		setToolVisible(save, deps.saveFile != nil)
 		setToolEnabled(save, !busy && v.selected >= 0 && deps.saveFile != nil)
 		setToolEnabled(verify, !busy)
 		setToolEnabled(compare, !busy)

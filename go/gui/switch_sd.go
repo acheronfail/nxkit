@@ -223,8 +223,8 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 
 	files := newFileBrowser(6, func(dir string) { load(strings.TrimPrefix(dir, "/")) })
 	files.reload = func() { load(*folder) }
-	files.sortBy.SetOptions([]string{"Name ↑", "Name ↓", "Type"})
-	download := widget.NewButtonWithIcon("Copy to computer…", theme.DownloadIcon(), func() {
+	files.setColumns(byName, byType)
+	download := newBrowserCopyButton(func() {
 		session, version, name := t.session, revision, selected
 		if session != nil && files.multi && (len(files.chosen) > 1 || len(files.chosen) == 1 && files.visible[files.selected].dir) {
 			items := files.selection()
@@ -272,15 +272,11 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 		confirm.SetConfirmImportance(widget.DangerImportance)
 		confirm.Show()
 	})
-	download.Importance = widget.HighImportance
 	remove.Importance = widget.LowImportance
 	files.multi = deps.chooseFolder != nil
 	rename, move := t.sdEditControls(files, create, &revision, setFeedback)
 	files.actions = []*widget.Button{download, rename, move, remove, create}
-	fileActions := switchFooter(download, rename, move, remove)
-	selectionHint := toolText("Select a file to copy it to your computer or delete it.")
-	selectionHint.Importance = widget.LowImportance
-	selection := container.NewStack(fileActions, selectionHint)
+	selection := switchFooter(download, rename, move, remove)
 	updateSelection := func() {
 		count := len(files.chosen)
 		valid := count > 0
@@ -291,22 +287,23 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 			}
 		}
 		manage := t.snapshot.Device.SDManage
+		showEdit := manage && count == 1
+		showDelete := count == 1 && selected != ""
+		actionsChanged := rename.Visible() != showEdit || remove.Visible() != showDelete
 		setToolVisible(create, manage)
 		setToolEnabled(create, manage && canSelect)
 		for _, button := range []*widget.Button{rename, move} {
-			setToolVisible(button, manage && count == 1)
-			setToolEnabled(button, manage && count == 1 && canSelect)
+			setToolVisible(button, showEdit)
+			setToolEnabled(button, showEdit && canSelect)
 		}
-		if manage {
-			setLabel(selectionHint, "Select items to copy, rename or move.")
-		} else {
-			setLabel(selectionHint, "Select a file to copy it to your computer or delete it.")
-		}
-		setToolVisible(fileActions, valid || manage && count == 1)
-		setToolVisible(selectionHint, !valid && len(files.visible) > 0 && canSelect)
+		setToolVisible(selection, len(files.entries) > 0)
 		setToolEnabled(download, canSelect && valid)
-		setToolVisible(remove, count == 1 && selected != "")
-		setToolEnabled(remove, canSelect && count == 1 && selected != "")
+		setToolVisible(remove, showDelete)
+		setToolEnabled(remove, canSelect && showDelete)
+		if actionsChanged {
+			// The footer can keep the same size as buttons appear or disappear.
+			selection.Refresh()
+		}
 	}
 	files.onSelect = func(e browserEntry) {
 		selected = ""
@@ -329,11 +326,10 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 			needsListing = true
 		}
 		ready := available && !s.Job.Active() && t.batch == nil
-		if s.Device.SDManage && len(files.sortBy.Options) == 3 {
-			files.sortBy.SetOptions([]string{"Name ↑", "Name ↓", "Type", "Size ↓", "Size ↑", "Modified ↓", "Modified ↑"})
-		} else if !s.Device.SDManage && len(files.sortBy.Options) > 3 {
-			files.sortBy.SetSelectedIndex(0)
-			files.sortBy.SetOptions([]string{"Name ↑", "Name ↓", "Type"})
+		if s.Device.SDManage {
+			files.setColumns(byName, byType, byModified, bySize)
+		} else {
+			files.setColumns(byName, byType)
 		}
 		if t.batch != nil && t.batch.recursive {
 			canSelect = false

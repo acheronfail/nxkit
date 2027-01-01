@@ -302,7 +302,7 @@ func TestSDCardEnablesFileActionsForCurrentListing(t *testing.T) {
 	}
 	list.Select(0)
 	checkDisabled(true)
-	requireTabLabel(t, pane.region, "Select a file to copy it to your computer or delete it.")
+	requireTabLabel(t, pane.region, "apps  ·  Folder")
 	list.Select(1)
 	checkDisabled(false)
 	seen := false
@@ -710,4 +710,42 @@ func TestConnectionPromptFollowsSession(t *testing.T) {
 	render(switchlink.Snapshot{})
 	require.True(t, panel.Visible())
 	requireTabLabel(t, panel, "Open NXKit Companion on your Switch")
+}
+
+func TestSDSelectionLaysOutNewlyVisibleActions(t *testing.T) {
+	useTabTestApp(t)
+	tools, _, _, pane := newSwitchTools(defaultToolsTabDependencies())
+	s := switchlink.Snapshot{Connected: true, Device: switchlink.Device{FileCopy: true, SDFiles: true, SDManage: true},
+		Folders: switchlink.FolderListing{Revision: 1, Path: "switch", Entries: []switchlink.SDEntry{{Name: "apps", IsFolder: true}, {Name: "settings.ini"}}}}
+	tools.snapshot = s
+	for _, render := range tools.render {
+		render(s)
+	}
+	w := test.NewTempWindow(t, pane.region)
+	w.Resize(fyne.NewSize(490, 740))
+	var b *fileBrowser
+	visitTabWidgets(pane.region, func(o fyne.CanvasObject) {
+		if list, ok := o.(*browserList); ok {
+			b = list.browser
+		}
+	})
+	require.NotNil(t, b)
+	check := func(labels ...string) {
+		t.Helper()
+		var right float32
+		for _, label := range labels {
+			button := findVisibleButtonByText(t, pane.region, label)
+			require.GreaterOrEqual(t, button.Size().Width, button.MinSize().Width, label)
+			require.GreaterOrEqual(t, button.Position().X, right, label)
+			right = button.Position().X + button.Size().Width
+		}
+	}
+	b.selectIndex(1)
+	check("Rename…", "Move…", "Delete file…", "Copy to computer…")
+	b.selectIndex(0)
+	check("Rename…", "Move…", "Copy to computer…")
+	b.selectAll()
+	check("Copy to computer…")
+	b.selectIndex(1)
+	check("Rename…", "Move…", "Delete file…", "Copy to computer…")
 }

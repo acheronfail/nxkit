@@ -2,12 +2,13 @@ package gui
 
 import (
 	"context"
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/test"
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBrowserNavigation(t *testing.T) {
@@ -27,7 +28,8 @@ func TestBrowserNavigation(t *testing.T) {
 	load("/")
 	require.Equal(t, "docs", b.visible[0].name)
 	require.Equal(t, "file2", b.visible[1].name)
-	b.sortBy.SetSelected("Size ↑")
+	test.Tap(b.headings[bySize])
+	test.Tap(b.headings[bySize])
 	require.Equal(t, "file10", b.visible[1].name)
 	b.search.SetText("DOC")
 	b.list.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
@@ -77,4 +79,52 @@ func TestBrowserExport(t *testing.T) {
 		_, err = exportBrowserTree(context.Background(), parent, "/", []browserEntry{{name: "duplicate"}, {name: name}}, children, write)
 		require.Error(t, err)
 	}
+}
+
+func TestBrowserColumnsPreserveSelection(t *testing.T) {
+	useTabTestApp(t)
+	b := newFileBrowser(5, nil)
+	test.NewTempWindow(t, b.content)
+	b.multi = true
+	b.setColumns(byName, byType, byModified, bySize)
+	b.show("/", []browserEntry{
+		{name: "docs", dir: true},
+		{name: "a.txt", size: 2, modified: 25},
+		{name: "b.ini", size: 7},
+		{name: "c.bin", size: 4, modified: 70},
+	})
+	b.selectIndex(1)
+	b.choose(3, fyne.KeyModifierControl)
+	for _, step := range []struct {
+		col          browserColumn
+		title, first string
+	}{
+		{bySize, "Size ↓", "b.ini"},
+		{bySize, "Size ↑", "a.txt"},
+		{byType, "Type ↑", "c.bin"},
+		{byType, "Type ↓", "a.txt"},
+		{byModified, "Modified ↓", "c.bin"},
+		{byModified, "Modified ↑", "a.txt"},
+		{byName, "Name ↑", "a.txt"},
+		{byName, "Name ↓", "c.bin"},
+	} {
+		test.Tap(b.headings[step.col])
+		require.Equal(t, step.title, b.headings[step.col].Text)
+		require.Equal(t, "docs", b.visible[0].name)
+		require.Equal(t, step.first, b.visible[1].name)
+		require.ElementsMatch(t, []browserEntry{b.entries[1], b.entries[3]}, b.selection())
+		require.Equal(t, 3, b.visible[b.selected].index)
+		require.Equal(t, 3, b.visible[b.anchor].index)
+		require.Equal(t, "2 selected", b.status.Text)
+	}
+	b.setBusy(true)
+	require.True(t, b.headings[byName].Disabled())
+	b.setBusy(false)
+	b.setColumns(byName)
+	require.Len(t, b.headings, 1)
+	row := newBrowserRow(b)
+	row.bind(0)
+	require.False(t, row.dateCell.Visible())
+	require.False(t, row.typeCell.Visible())
+	require.True(t, row.open.Visible())
 }

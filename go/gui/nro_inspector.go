@@ -2,7 +2,6 @@ package gui
 
 import (
 	"context"
-	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -192,27 +191,24 @@ func (v *nroInspector) browseRomFS() {
 }
 
 type nroRomFSBrowser struct {
-	owner          *nroInspector
-	fs             *romfs.RomFs
-	content        *fyne.Container
-	dir, selected  string
-	files          *fileBrowser
-	selectionRow   *fyne.Container
-	selectionLabel *widget.Label
-	back, save     *widget.Button
+	owner         *nroInspector
+	fs            *romfs.RomFs
+	content       *fyne.Container
+	dir, selected string
+	files         *fileBrowser
+	selectionRow  *fyne.Container
+
+	back, save *widget.Button
 }
 
 func newNRORomFSBrowser(owner *nroInspector, fs *romfs.RomFs, entries []romfs.Entry) *nroRomFSBrowser {
 	b := &nroRomFSBrowser{owner: owner, fs: fs}
 
-	b.selectionLabel = newPathLabel("")
-
 	b.back = widget.NewButtonWithIcon("App details", theme.NavigateBackIcon(), func() {
 		owner.showSummary()
 		owner.refresh()
 	})
-	b.save = widget.NewButtonWithIcon("Copy to computer…", theme.DocumentSaveIcon(), b.saveCopy)
-	b.save.Importance = widget.HighImportance
+	b.save = newBrowserCopyButton(b.saveCopy)
 	b.files = newFileBrowser(6, b.openDir)
 	b.files.multi = owner.deps.chooseFolder != nil
 	b.files.actions = []*widget.Button{b.save}
@@ -220,10 +216,6 @@ func newNRORomFSBrowser(owner *nroInspector, fs *romfs.RomFs, entries []romfs.En
 		b.selected = ""
 		if e.index >= 0 && (!e.dir || b.files.multi) {
 			b.selected = path.Join(b.dir, e.name)
-			b.selectionLabel.SetText(b.selected)
-			if len(b.files.chosen) > 1 {
-				b.selectionLabel.SetText(fmt.Sprintf("%d items", len(b.files.chosen)))
-			}
 		}
 		b.refreshControls()
 	}
@@ -232,7 +224,7 @@ func newNRORomFSBrowser(owner *nroInspector, fs *romfs.RomFs, entries []romfs.En
 			b.saveCopy()
 		}
 	}
-	b.selectionRow = container.NewBorder(nil, nil, nil, b.save, b.selectionLabel)
+	b.selectionRow = switchFooter(b.save)
 	b.content = newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
 		container.NewBorder(nil, nil, nil, b.back, newSectionHeading("RomFS")), b.files.content, b.selectionRow))
 	b.showDir("/", entries)
@@ -317,5 +309,5 @@ func (b *nroRomFSBrowser) refreshControls() {
 	b.files.setBusy(b.owner.busy)
 	setToolEnabled(b.save, b.selected != "" && !b.owner.busy)
 	setToolVisible(b.save, b.owner.deps.saveFile != nil)
-	setToolVisible(b.selectionRow, b.selected != "")
+	setToolVisible(b.selectionRow, b.owner.deps.saveFile != nil)
 }
