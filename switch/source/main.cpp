@@ -1,5 +1,7 @@
 #include "catalog.h"
 #include "firmware.h"
+#include "payload_catalog.h"
+#include "rcm_inject.h"
 #include "rollback.h"
 #include "discovery.h"
 #include "save_backup.h"
@@ -1436,6 +1438,32 @@ void connectWiFi(SessionUI& pad, bool discover, std::string& lastAddress, const 
     socketExit();
 }
 
+void injectFromSD(SessionUI& pad) {
+    auto files = nxkit::listPayloadFiles("sdmc:");
+    if (files.empty()) {
+        draw("No payloads found", "Put reboot_payload.bin in /atmosphere or .bin files in /bootloader/payloads.",
+             Controls::Back, Tone::Warning);
+    } else {
+        std::vector<ui::PayloadOption> options;
+        options.reserve(files.size());
+        for (const auto& file : files) options.push_back({file.name, file.path});
+        pad.publish(ui::payloadPicker(options));
+        while (!pad.stopping) {
+            size_t selection = 0;
+            if (pad.canceled()) return;
+            if (pad.take(Action::Select, &selection) && selection < files.size()) {
+                draw("Sending RCM payload", files[selection].name, Controls::None);
+                auto result = nxkit::injectRcmPayload(files[selection].path);
+                draw(result.sent ? "RCM trigger sent" : "RCM transfer failed", result.message,
+                     Controls::Back, result.sent ? Tone::Warning : Tone::Error);
+                break;
+            }
+            svcSleepThread(16000000);
+        }
+    }
+    while (!pad.canceled()) svcSleepThread(16000000);
+}
+
 void runCompanion(void* context) {
     const auto& nroPath = *static_cast<const std::string*>(context);
     auto lastAddress = rememberedAddress();
@@ -1451,6 +1479,10 @@ void runCompanion(void* context) {
             if (session.take(Action::USB)) {
                 draw("USB connection", "Connecting to the computer.", Controls::Back);
                 connectUSB(session, nroPath, notice);
+                break;
+            }
+            if (session.take(Action::Payloads)) {
+                injectFromSD(session);
                 break;
             }
             bool discover = session.take(Action::Wifi);

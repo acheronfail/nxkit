@@ -124,9 +124,14 @@ test-companion-ui:
     switch/build/desktop/test_ui
 
 test-companion:
-    mkdir -p switch/build
-    c++ -std=c++17 -Wall -Wextra -Iswitch/source switch/tests/rollback.cpp switch/source/open-dbi/install/meta_builder.cpp -o switch/build/test-rollback
-    switch/build/test-rollback
+    #!/usr/bin/env bash
+    set -euo pipefail
+    test_dir="$(mktemp -d "${TMPDIR:-/tmp}/nxkit-companion-tests.XXXXXX")"
+    trap 'rm -rf "$test_dir"' EXIT
+    c++ -std=c++17 -Wall -Wextra -Iswitch/source switch/tests/rollback.cpp switch/source/open-dbi/install/meta_builder.cpp -o "$test_dir/test-rollback"
+    "$test_dir/test-rollback"
+    c++ -std=c++17 -Wall -Wextra -Iswitch/source switch/tests/payload.cpp switch/source/payload_catalog.cpp switch/source/rcm_payload.cpp -o "$test_dir/test-payload"
+    "$test_dir/test-payload"
 
 go-assets: vendor-nro companion
 

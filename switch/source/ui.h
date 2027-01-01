@@ -13,6 +13,7 @@ enum class Controls {
     PreviewAddress,
     Home,
     Computers,
+    Payloads,
     Back,
     Disconnect,
     Cancel,
@@ -21,7 +22,11 @@ enum class Controls {
     ConfirmDesktop,
     Locked
 };
-enum class Action { Wifi, USB, Address, Exit, Select, Back, Approve, Next, Previous, Theme };
+enum class Action { Wifi, USB, Address, Payloads, Exit, Select, Back, Approve, Next, Previous, Theme };
+
+struct PayloadOption {
+    std::string name, path;
+};
 
 struct Status {
     const char* state = "running";
@@ -65,6 +70,7 @@ struct Screen {
     Tone tone = Tone::Normal;
     std::string diagnostic;
     std::vector<nxkit::Computer> computers;
+    std::vector<PayloadOption> payloads;
     Transfer transfer;
 
     Screen(std::string title, std::string detail, Controls controls, Tone tone = Tone::Normal,
@@ -78,6 +84,7 @@ Screen job(const char* heading, const Status& event, std::string_view message, C
            Tone tone = Tone::Normal);
 Screen home(const std::string& notice = {}, Tone tone = Tone::Warning);
 Screen picker(const std::vector<nxkit::Computer>& computers);
+Screen payloadPicker(const std::vector<PayloadOption>& payloads);
 using Handler = std::function<void(Action, size_t)>;
 bool start(Handler handler);
 void show(Screen screen);

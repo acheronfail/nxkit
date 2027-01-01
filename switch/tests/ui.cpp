@@ -34,6 +34,10 @@ int main() {
     expect(ui::Action::Address);
     Application::onKeyboardPressed(BrlsKeyCombination(BRLS_KBD_KEY_Y), false);
     expect(ui::Action::USB);
+    button(BUTTON_NAV_DOWN);
+    button(BUTTON_NAV_DOWN);
+    button(BUTTON_A);
+    expect(ui::Action::Payloads);
 
     TouchState touch;
     touch.position = {300, 330};
@@ -51,6 +55,13 @@ int main() {
     gesture(TouchPhase::START, 330);
     gesture(TouchPhase::END, 330);
     expect(ui::Action::Wifi);
+
+    ui::show(ui::payloadPicker({{"fusee.bin", "sdmc:/bootloader/payloads/fusee.bin"}}));
+    button(BUTTON_A);
+    expect(ui::Action::Select);
+    assert(index == 0);
+    button(BUTTON_B);
+    expect(ui::Action::Back);
 
     ui::show(ui::picker(std::vector<nxkit::Computer>(12)));
     button(BUTTON_NAV_RIGHT);

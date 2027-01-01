@@ -45,6 +45,7 @@ std::vector<Hint> hints(Controls controls) {
     case Controls::Home:
         return {{"+", "Exit", Action::Exit, 110}, select};
     case Controls::Computers:
+    case Controls::Payloads:
         return {back, select};
     case Controls::Disconnect:
         return {{"B", "Disconnect", Action::Back, 195}};
@@ -63,7 +64,9 @@ std::vector<Hint> hints(Controls controls) {
 }
 
 int rowCount() {
-    return current.controls == Controls::Home ? 3 : int(current.computers.size());
+    if (current.controls == Controls::Home) return 4;
+    if (current.controls == Controls::Payloads) return int(current.payloads.size());
+    return int(current.computers.size());
 }
 int firstRow() {
     return (selected / pageSize) * pageSize;
@@ -96,7 +99,7 @@ void invoke(Action action) {
         return;
     }
     if (action == Action::Select && current.controls == Controls::Home) {
-        constexpr Action shortcuts[]{Action::Wifi, Action::USB, Action::Address};
+        constexpr Action shortcuts[]{Action::Wifi, Action::USB, Action::Address, Action::Payloads};
         action = shortcuts[selected];
     }
     handler(action, selected);
@@ -267,8 +270,8 @@ class Companion : public Box {
                  p.secondary, NVG_ALIGN_CENTER);
             text(1054, top - 94, 33, "\ue5cc", p.accent, NVG_ALIGN_CENTER, 0, true);
         }
-        constexpr const char* names[]{"Find on Wi-Fi", "Connect via USB", "Enter address"};
-        constexpr const char* symbols[]{"\ue63e", "\ue1e0", "\ue312"};
+        constexpr const char* names[]{"Find on Wi-Fi", "Connect via USB", "Enter address", "Inject RCM payload"};
+        constexpr const char* symbols[]{"\ue63e", "\ue1e0", "\ue312", "\ue889"};
         const int end = std::min(firstRow() + pageSize, rowCount());
         for (int i = firstRow(); i <= end; i++)
             rect(186, top + (i - firstRow()) * height, 908, 1, p.line);
@@ -281,11 +284,16 @@ class Companion : public Box {
             }
             const auto c = active ? p.accent : p.secondary;
             text(231, y + height / 2, 36, home ? symbols[i] : "\ue30a", c, NVG_ALIGN_CENTER, 0, true);
-            text(273, y + height / 2, 27, home ? names[i] : current.computers[i].name, p.text, NVG_ALIGN_LEFT, 568,
-                 false, true);
-            if (!home)
+            const bool payload = current.controls == Controls::Payloads;
+            text(273, y + height / 2, 27,
+                 home ? names[i] : payload ? current.payloads[i].name : current.computers[i].name,
+                 p.text, NVG_ALIGN_LEFT, 568, false, true);
+            if (payload)
+                text(1066, y + height / 2, 19, current.payloads[i].path.substr(5), c, NVG_ALIGN_RIGHT, 250,
+                     false, true);
+            else if (!home)
                 text(1066, y + height / 2, 22, current.computers[i].address, c, NVG_ALIGN_RIGHT);
-            else if (i)
+            else if (i == 1 || i == 2)
                 key(1054, y + height / 2, i == 1 ? "Y" : "X");
         }
         if (home) paragraph(594, 20, current.diagnostic, tone(), 2);
@@ -455,12 +463,17 @@ void refreshTargets() {
 } // namespace
 
 Screen home(const std::string& notice, Tone tone) {
-    return {"Connect to your computer", "In NXKit, open Tools and select Connect Switch.", Controls::Home, tone,
+    return {"NXKit Companion", "Connect to NXKit or inject a payload into a Switch in RCM.", Controls::Home, tone,
             notice};
 }
 Screen picker(const std::vector<nxkit::Computer>& computers) {
     Screen s("Choose a computer", "Computers waiting for a connection on your network", Controls::Computers);
     s.computers = computers;
+    return s;
+}
+Screen payloadPicker(const std::vector<PayloadOption>& payloads) {
+    Screen s("Choose a payload", "From this Switch's SD card", Controls::Payloads);
+    s.payloads = payloads;
     return s;
 }
 bool start(Handler fn) {
@@ -474,7 +487,8 @@ bool start(Handler fn) {
     return true;
 }
 void show(Screen next) {
-    bool changed = current.controls != next.controls || current.computers.size() != next.computers.size();
+    bool changed = current.controls != next.controls || current.computers.size() != next.computers.size() ||
+                   current.payloads.size() != next.payloads.size();
     current = std::move(next);
     if (changed) {
         confirmCancel = false;

@@ -10,7 +10,7 @@ endif()
 set(BRLS_RESOURCES_DIR "${CMAKE_BINARY_DIR}")
 set(BRLS_UNITY_BUILD ON)
 include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
-project(nxkit_companion VERSION 1.24 LANGUAGES C CXX)
+project(nxkit_companion VERSION 1.25 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 add_subdirectory(${BOREALIS_LIBRARY} borealis)
 
@@ -19,7 +19,7 @@ file(COPY build/borealis/resources/i18n build/borealis/resources/material DESTIN
 configure_file(../go/resources/nxkit-icon-subtle-256.png "${assets}/nxkit.png" COPYONLY)
 file(COPY build/borealis/LICENSE build/borealis/NOTICE DESTINATION "${assets}/licenses/borealis")
 
-add_library(companion_ui STATIC source/ui.cpp source/screens.cpp)
+add_library(companion_ui STATIC source/ui.cpp source/screens.cpp source/payload_catalog.cpp source/rcm_payload.cpp)
 target_include_directories(companion_ui PUBLIC source)
 target_include_directories(companion_ui SYSTEM PUBLIC $<TARGET_PROPERTY:borealis,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(companion_ui PUBLIC borealis)
@@ -29,7 +29,7 @@ target_compile_definitions(companion_ui PUBLIC NXKIT_VERSION="${PROJECT_VERSION}
 if(PLATFORM_SWITCH)
     file(GLOB backend CONFIGURE_DEPENDS source/open-dbi/*/*.cpp)
     add_executable(companion source/main.cpp source/catalog.cpp source/diagnostics.cpp
-        source/discovery.cpp source/rollback.cpp source/save_backup.cpp source/sd_copy.cpp
+        source/discovery.cpp source/rollback.cpp source/save_backup.cpp source/sd_copy.cpp source/rcm_inject.cpp
         source/storage_info.cpp source/usb_bulk.cpp source/usb_client.cpp ${backend})
     target_link_libraries(companion PRIVATE companion_ui zstd curl z nx)
     target_link_options(companion PRIVATE -Wl,--gc-sections)

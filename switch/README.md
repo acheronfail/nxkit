@@ -58,6 +58,15 @@ Open **Tools** in NXKit on the computer and choose **Connect Switch**. For first
 `nxkit-companion.nro` in the SD card's `switch` folder. Open NXKit Companion
 from the Homebrew Menu on the Switch. All four desktop tools share the connection.
 
+### Inject an RCM payload from this Switch
+
+Put a `.bin` payload at `atmosphere/reboot_payload.bin` or in
+`bootloader/payloads` on the host Switch's SD card. Open Companion and choose
+**Inject RCM payload**. Select a file, connect another Switch in RCM with a USB
+host cable, and check that Switch's screen after the trigger. The picker reads
+the host Switch's SD card each time it opens. This feature is for an unpatched
+RCM target and does not require the desktop app.
+
 - **USB** Select **USB** in NXKit, connect a data cable, choose **Connect USB**, and press
   **Y** in the companion. USB uses the cable for the entire session and needs
   neither a network nor a pairing code.
