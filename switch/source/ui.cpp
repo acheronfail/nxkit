@@ -185,6 +185,7 @@ class Companion : public Box {
             NVGtextRow line;
             if (nvgTextBreakLines(vg, start, nullptr, limit - size, &line, 1)) {
                 std::string clipped(start, line.end);
+                while (!clipped.empty() && clipped.back() == ' ') clipped.pop_back();
                 clipped += "…";
                 clipped += suffix;
                 nvgText(vg, x, y, clipped.c_str(), nullptr);
@@ -271,7 +272,7 @@ class Companion : public Box {
             text(1054, top - 94, 33, "\ue5cc", p.accent, NVG_ALIGN_CENTER, 0, true);
         }
         constexpr const char* names[]{"Find on Wi-Fi", "Connect via USB", "Enter address", "Inject RCM payload"};
-        constexpr const char* symbols[]{"\ue63e", "\ue1e0", "\ue312", "\ue889"};
+        constexpr const char* symbols[]{"\ue63e", "\ue1e0", "\ue312", "\ue24d"};
         const int end = std::min(firstRow() + pageSize, rowCount());
         for (int i = firstRow(); i <= end; i++)
             rect(186, top + (i - firstRow()) * height, 908, 1, p.line);
@@ -283,18 +284,21 @@ class Companion : public Box {
                 rect(186, y, 908, height, p.selection, 2);
             }
             const auto c = active ? p.accent : p.secondary;
-            text(231, y + height / 2, 36, home ? symbols[i] : "\ue30a", c, NVG_ALIGN_CENTER, 0, true);
-            const bool payload = current.controls == Controls::Payloads;
-            text(273, y + height / 2, 27,
-                 home ? names[i] : payload ? current.payloads[i].name : current.computers[i].name,
-                 p.text, NVG_ALIGN_LEFT, 568, false, true);
-            if (payload)
-                text(1066, y + height / 2, 19, current.payloads[i].path.substr(5), c, NVG_ALIGN_RIGHT, 250,
-                     false, true);
-            else if (!home)
-                text(1066, y + height / 2, 22, current.computers[i].address, c, NVG_ALIGN_RIGHT);
-            else if (i == 1 || i == 2)
-                key(1054, y + height / 2, i == 1 ? "Y" : "X");
+            const int center = y + height / 2;
+            const bool file = current.controls == Controls::Payloads;
+            const char* symbol = home ? symbols[i] : file ? "\ue24d" : "\ue30a";
+            text(231, center, 36, symbol, c, NVG_ALIGN_CENTER, 0, true);
+            if (home) {
+                text(273, center, 27, names[i], p.text);
+                if (i == 1 || i == 2) key(1054, center, i == 1 ? "Y" : "X");
+                continue;
+            }
+            constexpr int left = 273, right = 1066, gap = 28;
+            const int detailWidth = file ? 250 : 210;
+            const auto& name = file ? current.payloads[i].name : current.computers[i].name;
+            const auto detail = file ? current.payloads[i].path.substr(5) : current.computers[i].address;
+            text(left, center, 27, name, p.text, NVG_ALIGN_LEFT, right - left - gap - detailWidth, false, true);
+            text(right, center, 22, detail, c, NVG_ALIGN_RIGHT, detailWidth, false, true);
         }
         if (home) paragraph(594, 20, current.diagnostic, tone(), 2);
     }

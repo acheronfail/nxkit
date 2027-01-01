@@ -39,8 +39,9 @@ int main() {
     button(BUTTON_A);
     expect(ui::Action::Payloads);
 
+    constexpr float wifiY = 278; // Center of the first row in the four-item home menu.
     TouchState touch;
-    touch.position = {300, 330};
+    touch.position = {300, wifiY};
     auto* target = Application::getCurrentFocus()->hitTest(touch.position);
     assert(target);
     auto gesture = [&](TouchPhase phase, float y) {
@@ -48,12 +49,12 @@ int main() {
         touch.position.y = y;
         target->gestureRecognizerRequest(touch, {}, target);
     };
-    gesture(TouchPhase::START, 330);
+    gesture(TouchPhase::START, wifiY);
     gesture(TouchPhase::STAY, 500);
     gesture(TouchPhase::END, 500);
     assert(!action);
-    gesture(TouchPhase::START, 330);
-    gesture(TouchPhase::END, 330);
+    gesture(TouchPhase::START, wifiY);
+    gesture(TouchPhase::END, wifiY);
     expect(ui::Action::Wifi);
 
     ui::show(ui::payloadPicker({{"fusee.bin", "sdmc:/bootloader/payloads/fusee.bin"}}));
