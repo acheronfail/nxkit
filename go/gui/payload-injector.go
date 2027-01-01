@@ -204,13 +204,26 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 	helpMarkdown.Wrapping = fyne.TextWrapWord
 	helpMarkdown.Hide()
 	helpButton := widget.NewButton("RCM help", nil)
+	helpActions := container.NewHBox(helpButton)
+	var usbPermissions *widget.Button
+	if runtime.GOOS == "linux" {
+		usbPermissions = widget.NewButton("USB permissions…", showRCMUSBAccessHelp)
+		usbPermissions.Hide()
+		helpActions.Add(usbPermissions)
+	}
 	helpButton.OnTapped = func() {
 		if helpMarkdown.Visible() {
 			helpMarkdown.Hide()
 			helpButton.SetText("RCM help")
+			if usbPermissions != nil {
+				usbPermissions.Hide()
+			}
 		} else {
 			helpMarkdown.Show()
 			helpButton.SetText("Hide RCM help")
+			if usbPermissions != nil {
+				usbPermissions.Show()
+			}
 		}
 		content.Refresh()
 	}
@@ -233,7 +246,7 @@ func newPayloadInjectorView(chooseFile func(string, []nativeFileFilter, func(str
 		payloadListPanel,
 		output,
 		downloads,
-		container.NewVBox(container.NewHBox(helpButton), helpMarkdown),
+		container.NewVBox(helpActions, helpMarkdown),
 	)
 	reloadPaths()
 	nxkitApp.Lifecycle().SetOnEnteredForeground(reloadPaths)
@@ -342,10 +355,20 @@ func newPayloadListRow(payloadPath string, striped bool, output *payloadOutput) 
 	action := widget.NewButton("Inject", func() {
 		output.Show()
 		output.SetText(fmt.Sprintf("Injecting %s...\n", basename))
-		runAsync(nil, func() error {
-			return inject.Inject(payloadPath)
-		}, func() {
-			output.SetText(output.Text + "Payload injection complete.\n")
+		runTask(func() {
+			err := inject.Inject(payloadPath)
+			fyne.Do(func() {
+				if err == nil {
+					output.SetText(output.Text + "Payload sent. Check the Switch for boot.\n")
+					return
+				}
+				output.SetText(output.Text + err.Error() + "\n")
+				if isRCMUSBAccessError(err) {
+					showRCMUSBAccessHelp()
+				} else {
+					showError(err)
+				}
+			})
 		})
 	})
 	row := newFileRowContent(basename, theme.FileIcon(), action)
