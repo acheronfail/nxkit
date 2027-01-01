@@ -5,6 +5,7 @@
 #include "save_backup.h"
 #include "sd_copy.h"
 #include "storage_info.h"
+#include "ui.h"
 #include "usb_client.h"
 #include "open-dbi/http/http_client.h"
 #include "open-dbi/install/ncm_backend.h"
@@ -17,8 +18,10 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,7 +41,11 @@ using Clock = std::chrono::steady_clock;
 constexpr const char* form = "Content-Type: application/x-www-form-urlencoded";
 constexpr const char* text = "Content-Type: text/plain; charset=utf-8";
 constexpr const char* jpeg = "Content-Type: image/jpeg";
-constexpr const char* companionVersion = "1.23";
+using ui::Controls;
+using ui::Tone;
+using ui::Status;
+using ui::byteSize;
+using ui::Action;
 constexpr size_t diagnosticLimit = 720;
 constexpr size_t addressInputLimit = 272;
 constexpr char lastAddressPath[] = "sdmc:/switch/nxkit/last-address.txt";
@@ -127,7 +134,7 @@ WiFiTarget manualTarget(std::string_view value) {
     return {"http://" + address + portSuffix, host, std::string(pin), host + portSuffix};
 }
 
-bool enterText(const char* header, const char* guide, size_t limit, std::string& value, bool pin = false) {
+bool showKeyboard(const char* header, const char* guide, size_t limit, std::string& value, bool pin) {
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0))) return false;
     swkbdConfigMakePresetDefault(&keyboard);
@@ -147,259 +154,99 @@ bool enterText(const char* header, const char* guide, size_t limit, std::string&
     return true;
 }
 
-enum class Tone { Normal, Success, Warning, Error };
+// Only the main thread touches Borealis. The session and progress reporter
+// publish value snapshots. A slow frame may skip intermediate progress.
+class SessionUI {
+    std::mutex mutex;
+    std::condition_variable replied;
+    std::function<void()> keyboard;
+    std::optional<ui::Screen> next;
+    std::optional<Action> input;
+    Controls controls = Controls::Home;
+    size_t index = 0;
+    unsigned revision = 0, displayed = 0;
 
-constexpr const char* reset = "\x1b[0m";
-constexpr const char* controlColor = "\x1b[48;2;15;35;49m\x1b[38;2;99;221;241m";
-constexpr const char* cyanBlock = "\x1b[48;2;99;221;241m";
-constexpr const char* coralBlock = "\x1b[48;2;255;126;142m";
-constexpr const char* logColor = "\x1b[38;2;153;167;184m";
-constexpr const char* selectionColor = "\x1b[38;2;99;221;241m";
+public:
+    std::atomic<bool> stopping{false};
+    std::atomic<bool> done{false};
 
-const char* statusColor(Tone tone) {
-    switch (tone) {
-        case Tone::Success: return "\x1b[38;2;124;225;167m";
-        case Tone::Warning: return "\x1b[38;2;255;207;116m";
-        case Tone::Error: return "\x1b[38;2;255;120;138m";
-        default: return "\x1b[38;2;235;242;250m";
-    }
-}
-
-std::string consoleText(std::string_view value) {
-    std::string safe(value);
-    for (auto& c : safe) {
-        if (static_cast<unsigned char>(c) < ' ' || c == 0x7f) c = ' ';
-    }
-    return safe;
-}
-
-std::string consoleFilename(std::string_view name, size_t width) {
-    if (name.size() <= width) return consoleText(name);
-    constexpr std::string_view ellipsis = "...";
-    if (width <= ellipsis.size()) return std::string(ellipsis.substr(0, width));
-
-    const auto available = width - ellipsis.size();
-    auto suffixLength = available / 2;
-    const auto separator = name.find_last_of("/\\");
-    const auto base = separator == std::string_view::npos ? 0 : separator + 1;
-    const auto extension = name.find_last_of('.');
-    if (extension != std::string_view::npos && extension > base && extension + 1 < name.size()) {
-        const auto extensionLength = name.size() - extension;
-        if (extensionLength <= available) suffixLength = std::max(suffixLength, extensionLength);
+    void publish(ui::Screen screen) {
+        std::lock_guard lock(mutex);
+        if (controls != screen.controls) {
+            ++revision;
+            controls = screen.controls;
+            input.reset();
+        }
+        next = std::move(screen);
     }
 
-    // Keep partial UTF-8 characters out of both cuts.
-    auto prefixEnd = available - suffixLength;
-    auto suffixStart = name.size() - suffixLength;
-    auto continuation = [&](size_t offset) { return (static_cast<unsigned char>(name[offset]) & 0xc0) == 0x80; };
-    while (prefixEnd && continuation(prefixEnd)) --prefixEnd;
-    while (suffixStart < name.size() && continuation(suffixStart)) ++suffixStart;
-
-    std::string shortened(name.substr(0, prefixEnd));
-    shortened.append(ellipsis);
-    shortened.append(name.substr(suffixStart));
-    return consoleText(shortened);
-}
-
-PrintConsole* appConsole = nullptr;
-bool batteryServiceReady = false;
-Clock::time_point nextBatteryRead = Clock::time_point::min();
-std::string batteryText = "Battery --%?";
-
-const char* batteryColor = logColor;
-
-bool sampleBattery() {
-    const auto now = Clock::now();
-    if (!batteryServiceReady || now < nextBatteryRead) return false;
-    nextBatteryRead = now + std::chrono::seconds(1);
-
-    std::string label = "Battery ";
-    batteryColor = logColor;
-    u32 percentage = 0;
-    if (R_SUCCEEDED(psmGetBatteryChargePercentage(&percentage))) {
-        batteryColor = statusColor(percentage <= 10 ? Tone::Error : percentage <= 20 ? Tone::Warning : Tone::Success);
-        label += std::to_string(std::min(percentage, 100u)) + "%";
-    } else {
-        label += "--%";
+    void press(Action action, size_t row) {
+        std::lock_guard lock(mutex);
+        if (displayed != revision || input || keyboard) return;
+        input = action;
+        index = row;
     }
 
-    PsmChargerType charger{};
-    if (R_FAILED(psmGetChargerType(&charger))) {
-        label += '?';
-    } else if (charger == PsmChargerType_EnoughPower || charger == PsmChargerType_LowPower) {
-        bool chargingEnabled = false;
-        if (R_FAILED(psmIsBatteryChargingEnabled(&chargingEnabled))) label += '?';
-        else if (chargingEnabled) label += '+';
+    bool take(Action action, size_t* selection = nullptr) {
+        std::lock_guard lock(mutex);
+        if (input != action) return false;
+        input.reset();
+        if (selection) *selection = index;
+        return true;
     }
 
-    if (label == batteryText) return false;
-    batteryText = std::move(label);
-    return true;
-}
+    bool canceled() { return stopping || take(Action::Back); }
 
-void printBatteryStatus() {
-    constexpr int fieldWidth = sizeof("Battery 100%+") - 1;
-    const int column = appConsole->windowWidth - fieldWidth - 3;
-    printf("\x1b[4;%dH%s%*s%s", column, batteryColor, fieldWidth, batteryText.c_str(), reset);
-}
+    bool prompt(const char* header, const char* guide, size_t limit, std::string& value, bool pin) {
+        std::unique_lock lock(mutex);
+        if (stopping) return false;
+        bool accepted = false;
+        keyboard = [&] { accepted = showKeyboard(header, guide, limit, value, pin); };
+        replied.wait(lock, [&] { return !keyboard; });
+        return accepted;
+    }
 
-void refreshBattery() {
-    if (!sampleBattery()) return;
-    // Preserve the cursor while repainting the battery field.
-    printf("\x1b[s");
-    printBatteryStatus();
-    printf("\x1b[u");
-    consoleUpdate(nullptr);
-}
+    void update() {
+        std::unique_lock lock(mutex);
+        if (next) {
+            ui::show(std::move(*next));
+            next.reset();
+            displayed = revision;
+        }
+        if (keyboard) {
+            keyboard();
+            keyboard = {};
+            input.reset();
+            replied.notify_one();
+        }
+    }
 
+    void stop() {
+        std::lock_guard lock(mutex);
+        stopping = true;
+        keyboard = {};
+        replied.notify_one();
+    }
+};
+
+SessionUI session;
 constexpr char sessionEnded[] = "Session ended. Choose a connection to start again.";
 
-// libnx uses an 80 x 45 grid of square cells. Paint runs of spaces so the
-// wordmark is solid without depending on extended characters in the font.
-struct LogoRow { std::string_view nx, kit; };
-
-void logoPart(std::string_view pixels, const char* color) {
-    while (!pixels.empty()) {
-        const bool filled = pixels.front() == '#';
-        const auto length = std::min(pixels.size(), pixels.find_first_not_of(pixels.front()));
-        printf("%s%*s%s", filled ? color : "", int(length), "", filled ? reset : "");
-        pixels.remove_prefix(length);
-    }
+bool enterText(const char* header, const char* guide, size_t limit, std::string& value, bool pin = false) {
+    return session.prompt(header, guide, limit, value, pin);
 }
 
-template<size_t N>
-void drawLogo(int row, const LogoRow (&logo)[N], int gap) {
-    const int width = int(logo[0].nx.size() + logo[0].kit.size()) + gap;
-    for (const auto& line : logo) {
-        printf("\x1b[%d;%dH", row++, (appConsole->windowWidth - width) / 2 + 1);
-        logoPart(line.nx, cyanBlock);
-        printf("%*s", gap, "");
-        logoPart(line.kit, coralBlock);
-    }
-}
-
-void beginScreen() {
-    sampleBattery();
-    consoleClear();
-    printf("\x1b[4;5H%sv%s%s", logColor, companionVersion, reset);
-    printBatteryStatus();
-}
-
-void centered(int row, std::string_view text, const char* color) {
-    const int column = std::max(1, (appConsole->windowWidth - int(text.size())) / 2 + 1);
-    printf("\x1b[%d;%dH%s%.*s%s", row, column, color, int(text.size()), text.data(), reset);
-}
-
-void drawHome(std::string_view notice) {
-    static constexpr LogoRow logo[] = {
-        {"##    ##  ##    ##", "##    ##     ##           "},
-        {"###   ##   ##  ## ", "##   ##      ##      ##   "},
-        {"####  ##    ####  ", "##  ##               ##   "},
-        {"## ## ##     ##   ", "#####      ####    #######"},
-        {"##  ####    ####  ", "##  ##       ##      ##   "},
-        {"##   ###   ##  ## ", "##   ##      ##      ##   "},
-        {"##    ##  ##    ##", "##    ##   ######     ####"},
-    };
-
-    beginScreen();
-    drawLogo(6, logo, 2);
-    centered(14, "C O M P A N I O N", reset);
-    centered(18, "Open Tools > Connected Switch in NXKit on your computer.", reset);
-
-    auto action = [](int row, char button, const char* label, const char* hint) {
-        printf("\x1b[%d;11H%s %c %s  %-18s%s%s%s", row, controlColor, button, reset, label, logColor, hint, reset);
-    };
-    action(22, 'Y', "Connect via USB", "Use a USB data cable");
-    action(26, 'A', "Find on Wi-Fi", "Start Wi-Fi pairing in NXKit");
-    action(30, 'X', "Enter address", "Type a hostname or IP and port");
-
-    if (!notice.empty()) {
-        centered(35, consoleText(notice), statusColor(notice == sessionEnded ? Tone::Normal : Tone::Warning));
-    }
-    printf("\x1b[42;36H%s + %s  Exit", controlColor, reset);
-    consoleUpdate(nullptr);
-}
-
-void screenHeader(const char* title, const char* controls) {
-    static constexpr LogoRow compact[] = {
-        {"#   # #   #", "#  #  #    #  "},
-        {"##  #  # # ", "# #        #  "},
-        {"# # #   #  ", "##   ##   ####"},
-        {"#  ##  # # ", "# #   #    #  "},
-        {"#   # #   #", "#  # ###    ##"},
-    };
-    beginScreen();
-    drawLogo(2, compact, 2);
-    centered(10, title, selectionColor);
-    if (*controls) centered(42, std::string(" ") + controls + " ", controlColor);
-}
-
-// Wrap long messages inside the margins without moving the action footer.
-void messageLines(int row, int last, std::string_view text, const char* color) {
-    constexpr size_t width = 72;
-    while (!text.empty() && row <= last) {
-        if (row == last && text.size() > width) {
-            centered(row, consoleFilename(text, width), color);
-            break;
-        }
-        auto count = text.size();
-        if (count > width) {
-            const auto space = text.rfind(' ', width);
-            const auto remaining = width * (last - row);
-            count = space == std::string_view::npos || space == 0 || text.size() - space > remaining
-                ? width : space;
-        }
-        centered(row++, text.substr(0, count), color);
-        text.remove_prefix(count);
-        if (!text.empty() && text.front() == ' ') text.remove_prefix(1);
-    }
-}
-
-void drawDiagnostics(int row, std::string_view diagnostic) {
-    if (diagnostic.empty()) return;
-    centered(row, "Diagnostics", reset);
-    messageLines(row + 2, 40, consoleText(diagnostic.substr(0, 520)), logColor);
-}
-
-void draw(const char* title, std::string_view detail, const char* controls, Tone tone = Tone::Normal,
+void draw(const char* title, std::string_view detail, Controls controls, Tone tone = Tone::Normal,
           std::string_view diagnostic = {}) {
-    screenHeader(title, controls);
-    messageLines(17, 24, consoleText(detail), statusColor(tone));
-    drawDiagnostics(27, diagnostic);
-    consoleUpdate(nullptr);
+    session.publish({title, std::string(detail), controls, tone, std::string(diagnostic)});
 }
 
-bool chooseComputer(const std::vector<nxkit::Computer>& computers, PadState& pad, size_t& selection) {
+bool chooseComputer(const std::vector<nxkit::Computer>& computers, SessionUI& pad, size_t& selection) {
     if (computers.size() == 1) return true;
-    bool redraw = true;
-    while (appletMainLoop()) {
-        if (redraw) {
-            screenHeader("Choose a computer", "Up / Down  Select     A  Continue     B  Back");
-            // Discovery returns at most 12 computers, two rows per entry.
-            for (size_t i = 0; i < computers.size(); ++i) {
-                const auto& entry = computers[i];
-                const bool selected = i == selection;
-                printf("\x1b[%d;13H%s %c  %-32s   %-15s %s", 14 + 2 * int(i),
-                       selected ? controlColor : reset, selected ? '>' : ' ',
-                       consoleFilename(entry.name, 32).c_str(), entry.address.c_str(), reset);
-            }
-            consoleUpdate(nullptr);
-            redraw = false;
-        } else {
-            refreshBattery();
-        }
+    pad.publish(ui::picker(computers));
+    while (!pad.canceled()) {
+        if (pad.take(Action::Select, &selection)) return selection < computers.size();
         svcSleepThread(16000000);
-        padUpdate(&pad);
-        const auto buttons = padGetButtonsDown(&pad);
-        if (buttons & HidNpadButton_B) break;
-        if (buttons & HidNpadButton_A) return true;
-        if (buttons & HidNpadButton_AnyUp) {
-            selection = selection == 0 ? computers.size() - 1 : selection - 1;
-            redraw = true;
-        } else if (buttons & HidNpadButton_AnyDown) {
-            selection = (selection + 1) % computers.size();
-            redraw = true;
-        }
     }
     return false;
 }
@@ -409,35 +256,10 @@ std::string deviceInfo() {
     char firmware[40];
     std::snprintf(firmware, sizeof firmware, "%u.%u.%u", (version >> 16) & 255,
                   (version >> 8) & 255, version & 255);
-    return std::string("protocol=1&version=") + companionVersion + "&firmware=" + firmware +
+    return std::string("protocol=1&version=") + ui::version + "&firmware=" + firmware +
         "&mode=" + (appletGetAppletType() == AppletType_Application ? "application" : "applet") +
         "&filecopy=1&foldercopy=1&filereplace=1&storage=1&artwork=1&deletion=1&rollback=1&launchreset=1&saves=1&sdfiles=1&disconnect=1";
 }
-
-struct Status {
-    const char* state = "running";
-    const char* phase = "prepare";
-    uint64_t written = 0;
-    uint64_t total = 0;
-    std::string message;
-    std::string diagnostic;
-    std::string backupDigest;
-    std::string fileDigest;
-    std::string name;
-    std::string item;
-    const char* destination = "";
-    uint64_t elapsed = 0;
-    uint64_t rate = 0;
-    uint64_t receiveRate = 0;
-    uint64_t received = 0;
-    uint64_t sourceSize = 0;
-    uint64_t contentDone = 0;
-    uint64_t contentTotal = 0;
-    size_t filesDone = 0;
-    size_t filesTotal = 0;
-    uint64_t freeSpace = 0;
-    uint64_t capacity = 0;
-};
 
 bool sendStatus(SessionClient& http, const std::string& url, const Status& event, std::string& response) {
     auto body = std::string("state=") + event.state + "&phase=" + event.phase +
@@ -473,90 +295,6 @@ const char* phaseLabel(std::string_view phase) {
     return "Preparing package";
 }
 
-std::string byteSize(uint64_t bytes) {
-    constexpr const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
-    size_t unit = 0;
-    double size = static_cast<double>(bytes);
-    while (size >= 1024.0 && unit + 1 < std::size(units)) {
-        size /= 1024.0;
-        ++unit;
-    }
-    char value[32];
-    std::snprintf(value, sizeof value, unit ? "%.1f %s" : "%.0f %s", size, units[unit]);
-    return value;
-}
-
-std::string timeSpan(uint64_t seconds) {
-    char value[32];
-    const auto hours = static_cast<unsigned long long>(seconds / 3600);
-    const auto minutes = static_cast<unsigned long long>(seconds / 60 % 60);
-    const auto remainder = static_cast<unsigned long long>(seconds % 60);
-    if (hours) std::snprintf(value, sizeof value, "%lluh %02llum %02llus", hours, minutes, remainder);
-    else if (minutes) std::snprintf(value, sizeof value, "%llum %02llus", minutes, remainder);
-    else std::snprintf(value, sizeof value, "%llus", remainder);
-    return value;
-}
-
-void drawProgressBar(const char* label, uint64_t done, uint64_t total) {
-    const double fraction = std::min(1.0, double(done) / total);
-    constexpr int width = 26;
-    const int filled = int(fraction * width);
-    printf("      %-8s  %s%*s\x1b[48;2;40;56;73m%*s%s  %3.0f%%  %10s / %10s",
-           label, cyanBlock, filled, "", width - filled, "", reset, fraction * 100,
-           byteSize(done).c_str(), byteSize(total).c_str());
-}
-
-void drawJobRow(int row, const char* leftLabel, const std::string& leftValue,
-                const char* rightLabel = "", const std::string& rightValue = {}) {
-    printf("\x1b[%d;7H%s%-12s%s %17.17s        %s%-12s%s %17.17s",
-           row, logColor, leftLabel, reset, leftValue.c_str(), logColor, rightLabel, reset, rightValue.c_str());
-}
-
-std::string displayRate(uint64_t bytesPerSecond, bool measured = false) {
-    return bytesPerSecond || measured ? byteSize(bytesPerSecond) + "/s" : "-";
-}
-
-void drawJob(const char* heading, const Status& event, std::string_view message,
-             const char* controls, Tone tone = Tone::Normal) {
-    screenHeader(heading, controls);
-    if (!event.name.empty()) centered(12, consoleFilename(event.name, 72), reset);
-    const bool running = std::string_view(event.state) == "running";
-    messageLines(14, running ? 16 : 19, consoleText(message), statusColor(tone));
-    if (running && !event.item.empty()) centered(17, consoleFilename(event.item, 72), logColor);
-    const bool folder = std::string_view(event.phase) == "copy-folder";
-    const bool copying = folder || std::string_view(event.phase) == "copy-file";
-    if (running && event.total) {
-        printf("\x1b[19;1H");
-        drawProgressBar(folder ? "Folder" : "File", event.written, event.total);
-    }
-    if (event.contentTotal) {
-        printf("\x1b[21;1H");
-        drawProgressBar("Content", event.contentDone, event.contentTotal);
-    }
-    if (running) {
-        const auto eta = event.rate && event.written < event.total
-            ? timeSpan(1 + (event.total - event.written - 1) / event.rate) : "-";
-        const bool measured = copying && event.elapsed > 0;
-        drawJobRow(24, copying ? "SD write" : "Processing", displayRate(event.rate, measured),
-                   folder ? "Folder ETA" : "File ETA", eta);
-        drawJobRow(26, "Transfer", displayRate(event.receiveRate, measured), "Elapsed", timeSpan(event.elapsed));
-    } else {
-        drawJobRow(24, "Elapsed", timeSpan(event.elapsed), "Destination", event.destination);
-    }
-    const auto sourceSize = event.sourceSize ? byteSize(event.sourceSize) : "-";
-    const int storageRow = running || event.filesTotal ? 28 : 26;
-    drawJobRow(storageRow, "Received", byteSize(event.received), "Source size", sourceSize);
-    const auto freeSpace = event.capacity ? byteSize(event.freeSpace) : "-";
-    const auto capacity = event.capacity ? byteSize(event.capacity) : "-";
-    drawJobRow(storageRow + 2, "Free space", freeSpace, "Capacity", capacity);
-    const auto files = event.filesTotal
-        ? std::to_string(event.filesDone) + " / " + std::to_string(event.filesTotal) : "";
-    if (running) drawJobRow(32, "Destination", event.destination, files.empty() ? "" : "Files", files);
-    else if (!files.empty()) drawJobRow(26, "Files", files);
-    drawDiagnostics(running ? 34 : 31, event.diagnostic);
-    consoleUpdate(nullptr);
-}
-
 class AutoSleepGuard {
 public:
     AutoSleepGuard() {
@@ -579,7 +317,7 @@ private:
 
 class InstallObserver : public dbi::install::InstallObserver {
 public:
-    InstallObserver(SessionClient& http, HttpFileSource& source, const std::string& url, PadState& pad,
+    InstallObserver(SessionClient& http, HttpFileSource& source, const std::string& url, SessionUI& pad,
                     StorageId target, std::string_view name, const char* heading, bool copying = false)
         : http_(http), source_(source), url_(url), pad_(pad), heading_(heading) {
         mutexInit(&progressMutex_);
@@ -602,7 +340,7 @@ public:
         if (canceled() || connectionLost()) return;
         reporterClient_ = http_.backgroundClient(stop_);
         if (!reporterClient_) return;
-        // The reporter owns console rendering until result() joins it.
+        // The reporter publishes progress snapshots until result() joins it.
         const auto entry = +[](void* state) { static_cast<InstallObserver*>(state)->report(); };
         if (R_SUCCEEDED(threadCreate(&reporter_, entry, this, nullptr, 0x20000, 0x2d, -2))) {
             if (R_SUCCEEDED(threadStart(&reporter_))) {
@@ -616,8 +354,7 @@ public:
 
     bool physicalCancel() {
         if (finishing_) return false;
-        padUpdate(&pad_);
-        if (padGetButtonsDown(&pad_) & HidNpadButton_B) canceled_ = true;
+        if (pad_.canceled()) canceled_ = true;
         return canceled();
     }
 
@@ -656,7 +393,7 @@ public:
         // Keep sending progress on both transports while awaiting a decision.
         while (!shouldCancel()) {
             if (firmwareApproved_) return true;
-            if (confirmOnConsole_ && (padGetButtonsDown(&pad_) & HidNpadButton_A)) return true;
+            if (confirmOnConsole_ && pad_.take(Action::Approve)) return true;
             svcSleepThread(16000000);
         }
         return false;
@@ -733,7 +470,10 @@ private:
         lastUpdate_ = Clock::now();
         if (stop_.load(std::memory_order_relaxed)) return false;
         const bool warning = std::string_view(event.phase) == "firmware";
-        if (!warning) drawJob(heading_, event, phaseLabel(event.phase), finishing_ ? "" : "B  Cancel");
+        if (!warning) {
+            pad_.publish(ui::job(heading_, event, phaseLabel(event.phase),
+                                 finishing_ ? Controls::None : Controls::Cancel));
+        }
         std::string response;
         const bool ok = sendStatus(client, url_, event, response);
         if (stop_.load(std::memory_order_relaxed)) return false;
@@ -746,7 +486,7 @@ private:
                 const bool local = response == "continue";
                 draw("Firmware warning", "Requires Horizon " + event.item + ". Switch runs " +
                      nxkit::versionText(hosversionGet()) + ". Game may not launch.",
-                     local ? "A  Install anyway    B  Cancel" : "Confirm in NXKit on the computer    B  Cancel",
+                     local ? Controls::Firmware : Controls::ConfirmDesktop,
                      Tone::Warning);
                 confirmOnConsole_ = local;
             }
@@ -802,7 +542,7 @@ private:
     SessionClient& http_;
     HttpFileSource& source_;
     const std::string& url_;
-    PadState& pad_;
+    SessionUI& pad_;
     const char* heading_;
     Status event_;
     Mutex progressMutex_{};
@@ -835,7 +575,7 @@ private:
     std::atomic<bool> firmwareApproved_{false}, confirmOnConsole_{false};
 };
 
-Status install(SessionClient& http, const std::string& job, StorageId target, std::string_view name, PadState& pad) {
+Status install(SessionClient& http, const std::string& job, StorageId target, std::string_view name, SessionUI& pad) {
     const auto started = Clock::now();
     dbi::log::reset();
     auto statusUrl = job + "/status";
@@ -920,7 +660,7 @@ Status install(SessionClient& http, const std::string& job, StorageId target, st
 }
 
 Status copyToSD(SessionClient& client, const std::string& job, uint64_t size, const std::string& destination,
-                std::string_view digest, bool folder, bool overwrite, PadState& pad) {
+                std::string_view digest, bool folder, bool overwrite, SessionUI& pad) {
     const auto started = Clock::now();
     const auto url = job + "/status";
     const bool update = !digest.empty();
@@ -983,7 +723,7 @@ Status copyToSD(SessionClient& client, const std::string& job, uint64_t size, co
     return result;
 }
 
-Status downloadSDFile(SessionClient& http, const std::string& job, std::string_view path, PadState& pad) {
+Status downloadSDFile(SessionClient& http, const std::string& job, std::string_view path, SessionUI& pad) {
     Status result;
     result.phase = "sd-download";
     Clock::time_point reported{};
@@ -991,13 +731,12 @@ Status downloadSDFile(SessionClient& http, const std::string& job, std::string_v
     const auto progress = [&](uint64_t bytes, uint64_t total) {
         result.written = bytes;
         result.total = total;
-        padUpdate(&pad);
-        canceled = !appletMainLoop() || (padGetButtonsDown(&pad) & HidNpadButton_B);
+        canceled = pad.canceled();
         if (canceled) return false;
         const auto now = Clock::now();
         if (reported != Clock::time_point{} && now - reported < std::chrono::milliseconds(300)) return true;
         reported = now;
-        draw("Copying file to the computer", byteSize(bytes) + " / " + byteSize(total), "B  Cancel");
+        draw("Copying file to the computer", byteSize(bytes) + " / " + byteSize(total), Controls::Cancel);
         std::string reply;
         lost = !sendStatus(http, job + "/status", result, reply);
         canceled = reply == "cancel";
@@ -1048,7 +787,7 @@ Status deleteTitle(uint64_t titleId) {
 }
 
 Status transferSaves(SessionClient& http, const std::string& job, bool restore, uint64_t size,
-                     std::string_view selection, PadState& pad) {
+                     std::string_view selection, SessionUI& pad) {
     Status status;
     status.phase = restore ? "save-restore" : "save-export";
     status.total = size;
@@ -1057,9 +796,7 @@ Status transferSaves(SessionClient& http, const std::string& job, bool restore, 
     Clock::time_point reported{};
     bool canceled = false, lost = false;
     const auto progress = [&](uint64_t bytes, uint32_t done, uint32_t total, std::string_view item) {
-        if (!appletMainLoop()) canceled = true;
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_B) canceled = true;
+        if (pad.canceled()) canceled = true;
         const auto now = Clock::now();
         if (canceled || lost) return false;
         if (now - reported < std::chrono::milliseconds(300)) return true;
@@ -1071,7 +808,7 @@ Status transferSaves(SessionClient& http, const std::string& job, bool restore, 
         status.item = item;
         const auto detail = total ? std::to_string(done) + " / " + std::to_string(total) +
             " saves   |   " + byteSize(bytes) : std::string("Preparing saves...");
-        draw(heading, detail, "B  Cancel");
+        draw(heading, detail, Controls::Cancel);
         std::string reply;
         lost = !sendStatus(http, job + "/status", status, reply);
         canceled = reply == "cancel";
@@ -1106,34 +843,33 @@ Status transferSaves(SessionClient& http, const std::string& job, bool restore, 
     return status;
 }
 
-bool confirmRemoval(SessionClient& http, const std::string& url, PadState& pad, const std::string& code) {
+bool confirmRemoval(SessionClient& http, const std::string& url, SessionUI& pad, const std::string& code) {
     Status warning;
     warning.phase = "launch-warning";
     warning.message = code;
     warning.diagnostic = dbi::log::diagnostics();
     draw("Game may need an update", "Choose in NXKit on your computer. Restoring in 2 minutes if unanswered.",
-         "B  Restore update", Tone::Warning);
+         Controls::Restore, Tone::Warning);
     const auto deadline = Clock::now() + std::chrono::minutes(2);
-    while (appletMainLoop() && http.available() && Clock::now() < deadline) {
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_B) break;
+    while (!pad.stopping && http.available() && Clock::now() < deadline) {
+        if (pad.canceled()) break;
         std::string reply;
         if (!sendStatus(http, url, warning, reply)) break;
         if (reply == "remove-update" && Clock::now() < deadline) {
-            draw("Finishing update removal", "Keeping the remaining version", "Do not turn off the console");
+            draw("Finishing update removal", "Keeping the remaining version", Controls::Locked);
             dbi::log::line("launch warning accepted");
             return true;
         }
         if (reply != "wait") break;
         svcSleepThread(500'000'000);
     }
-    draw("Restoring update", "Keeping the installed update", "Do not turn off the console");
+    draw("Restoring update", "Keeping the installed update", Controls::Locked);
     dbi::log::line("launch warning restoring update");
     return false;
 }
 
-void runSession(SessionClient& http, const std::string& base, PadState& pad, const std::string& nroPath,
-                std::string lastMessage = "Use Browse installed titles or Install titles on the computer.") {
+void runSession(SessionClient& http, const std::string& base, SessionUI& pad, const std::string& nroPath,
+                std::string lastMessage = "Choose a tool in NXKit on your computer.") {
     std::optional<AutoSleepGuard> transferSleepGuard;
     std::string pendingResultUrl;
     Status pendingResult;
@@ -1144,8 +880,11 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
     Clock::time_point nextStorage{};
     Tone tone = Tone::Success;
     auto showConnected = [&] {
-        if (*pendingResult.destination) drawJob("Connected", pendingResult, lastMessage, "B  Disconnect", tone);
-        else draw("Connected", lastMessage, "B  Disconnect", tone, pendingResult.diagnostic);
+        if (*pendingResult.destination) {
+            pad.publish(ui::job("Connected", pendingResult, lastMessage, Controls::Disconnect, tone));
+        } else {
+            draw("Connected", lastMessage, Controls::Disconnect, tone, pendingResult.diagnostic);
+        }
     };
     auto showResult = [&] {
         lastMessage = pendingResult.message;
@@ -1153,10 +892,8 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
         tone = result == "complete" ? Tone::Success : result == "failed" ? Tone::Error : Tone::Warning;
     };
     showConnected();
-    while (appletMainLoop() && http.available()) {
-        refreshBattery();
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_B) {
+    while (!pad.stopping && http.available()) {
+        if (pad.canceled()) {
             http.beginDisconnect();
             std::string response;
             if (!pendingResultUrl.empty()) {
@@ -1208,7 +945,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
             if (!http.get(base + "/poll", nullptr, buffer, sizeof buffer, response)) {
                 if (http.ended()) break;
                 if (!interrupted)
-                    draw("Connection interrupted", "Waiting for NXKit to respond.", "B  Disconnect", Tone::Warning);
+                    draw("Connection interrupted", "Waiting for NXKit to respond.", Controls::Disconnect, Tone::Warning);
                 interrupted = true;
             } else if (response.status == 404 || response.status == 401) {
                 break;
@@ -1290,7 +1027,7 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
                             } else if (catalog.warning.empty()) {
                                 AutoSleepGuard sleepGuard;
                                 draw(reset ? "Resetting required version" : "Removing game update",
-                                     "Checking installed versions", "Do not turn off the console");
+                                     "Checking installed versions", Controls::Locked);
                                 if (R_SUCCEEDED(appletLockExit())) {
                                     const auto expected = action.substr(newline + 1);
                                     const auto result = reset ? nxkit::resetRequiredVersion(titleId, expected) :
@@ -1410,10 +1147,10 @@ void runSession(SessionClient& http, const std::string& base, PadState& pad, con
 }
 
 bool pairAndRun(SessionClient& client, const std::string& url, const std::string& origin,
-                PadState& pad, const std::string& nroPath, std::string& notice) {
+                SessionUI& pad, const std::string& nroPath, std::string& notice) {
     std::string token;
     long status = 0;
-    draw("Pairing", "Connecting to the computer.", "");
+    draw("Pairing", "Connecting to the computer.", Controls::None);
     if (!client.post(url, deviceInfo(), form, nullptr, token, status) || status != 200 || !isHex(token, 32)) {
         notice = status == 409 ? "Start a new session or update the companion." :
                  "Pairing failed. Check the connection and start pairing in NXKit.";
@@ -1421,16 +1158,12 @@ bool pairAndRun(SessionClient& client, const std::string& url, const std::string
     }
     runSession(client, origin + "/v1/session/" + token, pad, nroPath);
     notice = client.ended() || client.available() ? sessionEnded :
-                                                   "Connection interrupted. Choose a connection to try again.";
+        "Connection interrupted. Choose a connection to try again.";
     return true;
 }
 
 bool usbCanceled(void* context) {
-    if (!appletMainLoop()) return true;
-    refreshBattery();
-    auto& pad = *static_cast<PadState*>(context);
-    padUpdate(&pad);
-    return (padGetButtonsDown(&pad) & HidNpadButton_B) != 0;
+    return static_cast<SessionUI*>(context)->canceled();
 }
 
 const char* usbStateName(UsbState state) {
@@ -1469,7 +1202,7 @@ std::string usbDiagnostic(Result rc, UsbState state, UsbState& furthest) {
     return detail;
 }
 
-void connectUSB(PadState& pad, const std::string& nroPath, std::string& notice) {
+void connectUSB(SessionUI& pad, const std::string& nroPath, std::string& notice) {
     nxkit::UsbBulk cable(usbCanceled, &pad);
     const auto rc = cable.init();
     if (R_FAILED(rc)) {
@@ -1486,14 +1219,14 @@ void connectUSB(PadState& pad, const std::string& nroPath, std::string& notice) 
         auto diagnostic = usbDiagnostic(stateResult, state, furthest);
         if (R_SUCCEEDED(stateResult) && state == UsbState_Configured) {
             draw("USB device configured", "Select Connect USB in NXKit on the computer.",
-                 "B  Back", Tone::Success, diagnostic);
+                 Controls::Back, Tone::Success, diagnostic);
             break;
         }
         if (diagnostic != previous) {
             const auto message = R_SUCCEEDED(stateResult) && state == UsbState_Detached ?
                 "USB-C to USB-C not working? Try a USB-A to USB-C data cable." :
                 "Waiting for the computer to configure USB.";
-            draw("USB connection", message, "B  Back", Tone::Normal, diagnostic);
+            draw("USB connection", message, Controls::Back, Tone::Normal, diagnostic);
             previous = std::move(diagnostic);
         }
         if (usbCanceled(&pad)) return;
@@ -1507,9 +1240,10 @@ void connectUSB(PadState& pad, const std::string& nroPath, std::string& notice) 
     pairAndRun(client, "/pair", "", pad, nroPath, notice);
 }
 
-WiFiTarget findDesktop(PadState& pad, std::string& notice) {
-    draw("Finding computers", "Looking for NXKit on the local network.", "");
+WiFiTarget findDesktop(SessionUI& pad, std::string& notice) {
+    draw("Finding computers", "Start Wi-Fi pairing in NXKit on your computer.", Controls::Back);
     auto computers = nxkit::findComputers();
+    if (pad.canceled()) return {};
     if (computers.empty()) {
         notice = "No computers found. Start pairing in NXKit or press X to enter an address.";
         return {};
@@ -1606,9 +1340,9 @@ bool rememberAddress(std::string_view address) {
     return false;
 }
 
-void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std::string& nroPath,
+void pairWiFi(CurlHttpClient& http, WiFiTarget target, SessionUI& pad, const std::string& nroPath,
               std::string& lastAddress, std::string& notice) {
-    draw("Connecting to NXKit", "Checking for a remembered pairing.", "");
+    draw("Connecting to NXKit", "Checking for a remembered pairing.", Controls::None);
     char identity[80];
     HttpResponse response;
     if (!http.get(target.origin + "/v1/identity", nullptr, identity, sizeof identity, response) ||
@@ -1639,7 +1373,7 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
             notice = "Enter the four-digit pairing code from NXKit.";
             return;
         }
-        draw("Pairing", "Connecting to the computer.", "");
+        draw("Pairing", "Connecting to the computer.", Controls::None);
         if (!http.post(endpoint, deviceInfo() + "&pin=" + target.pin, form, nullptr, reply, status)) {
             notice = "Pairing failed. Check the Wi-Fi connection.";
             return;
@@ -1665,11 +1399,11 @@ void pairWiFi(CurlHttpClient& http, WiFiTarget target, PadState& pad, const std:
     runSession(http, target.origin + "/v1/session/" + token, pad, nroPath,
                !remembered ? "Connected. The pairing could not be saved to the SD card." :
                !addressSaved ? "Connected. The Wi-Fi address could not be saved to the SD card." :
-                               "Use Browse installed titles or Install titles on the computer.");
+                               "Choose a tool in NXKit on your computer.");
     notice = sessionEnded;
 }
 
-void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const std::string& nroPath, std::string& notice) {
+void connectWiFi(SessionUI& pad, bool discover, std::string& lastAddress, const std::string& nroPath, std::string& notice) {
     auto config = *socketGetDefaultInitConfig();
     config.tcp_rx_buf_size = std::max(config.tcp_rx_buf_size, 256u * 1024);
     config.tcp_rx_buf_max_size = std::max(config.tcp_rx_buf_max_size, 1024u * 1024);
@@ -1700,40 +1434,96 @@ void connectWiFi(PadState& pad, bool discover, std::string& lastAddress, const s
     socketExit();
 }
 
+void runCompanion(void* context) {
+    const auto& nroPath = *static_cast<const std::string*>(context);
+    auto lastAddress = rememberedAddress();
+    std::string notice;
+    while (!session.stopping) {
+        session.publish(ui::home(notice, notice == sessionEnded ? Tone::Normal : Tone::Warning));
+        notice.clear();
+        while (!session.stopping) {
+            if (session.take(Action::Exit)) {
+                session.done = true;
+                return;
+            }
+            if (session.take(Action::USB)) {
+                draw("USB connection", "Connecting to the computer.", Controls::Back);
+                connectUSB(session, nroPath, notice);
+                break;
+            }
+            bool discover = session.take(Action::Wifi);
+            if (discover || session.take(Action::Address)) {
+                connectWiFi(session, discover, lastAddress, nroPath, notice);
+                break;
+            }
+            svcSleepThread(16000000);
+        }
+    }
+    session.done = true;
+}
+
+bool batteryReady = false;
+
+void sampleBattery() {
+    if (!batteryReady) return;
+    static auto next = Clock::time_point::min();
+    if (Clock::now() < next) return;
+    next = Clock::now() + std::chrono::seconds(1);
+    ui::Battery value;
+    u32 percent = 0;
+    if (R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)))
+        value.percent = int(std::min(percent, 100u));
+    PsmChargerType charger{};
+    if (R_SUCCEEDED(psmGetChargerType(&charger)) &&
+        (charger == PsmChargerType_EnoughPower || charger == PsmChargerType_LowPower)) {
+        bool enabled = false;
+        value.charging = R_SUCCEEDED(psmIsBatteryChargingEnabled(&enabled)) && enabled;
+    }
+    ui::battery(value);
+}
+
+}
+
+// Keep sockets scoped to Wi-Fi sessions. Borealis' demo wrapper also
+// initializes networking, which would override the companion's buffer sizes.
+extern "C" void userAppInit() {
+    plInitialize(PlServiceType_User);
+    setsysInitialize();
+    setInitialize();
+    batteryReady = R_SUCCEEDED(psmInitialize());
+    nifmInitialize(NifmServiceType_User);
+    lblInitialize();
+}
+
+extern "C" void userAppExit() {
+    lblExit();
+    nifmExit();
+    if (batteryReady) psmExit();
+    setExit();
+    setsysExit();
+    plExit();
 }
 
 int main(int argc, char** argv) {
-    const auto nroPath = nxkit::companionPath(argc > 0 ? argv[0] : nullptr);
-    appConsole = consoleInit(nullptr);
-    batteryServiceReady = R_SUCCEEDED(psmInitialize());
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    PadState pad;
-    padInitializeDefault(&pad);
-
-    auto lastAddress = rememberedAddress();
-    std::string notice;
-    bool redraw = true;
-    while (appletMainLoop()) {
-        if (redraw) {
-            drawHome(notice);
-            redraw = false;
-        } else {
-            refreshBattery();
-        }
-        svcSleepThread(16000000);
-        padUpdate(&pad);
-        const auto buttons = padGetButtonsDown(&pad);
-        if (buttons & HidNpadButton_Plus) break;
-        if (buttons & HidNpadButton_Y) {
-            connectUSB(pad, nroPath, notice);
-        } else if (buttons & (HidNpadButton_A | HidNpadButton_X)) {
-            connectWiFi(pad, (buttons & HidNpadButton_A) != 0, lastAddress, nroPath, notice);
-        } else {
-            continue;
-        }
-        redraw = true;
+    auto nroPath = nxkit::companionPath(argc > 0 ? argv[0] : nullptr);
+    if (R_FAILED(romfsInit())) return 1;
+    bool ready = ui::start([](Action action, size_t row) { session.press(action, row); });
+    // All UI assets are in memory now. Release the NRO before a session can replace it.
+    romfsExit();
+    if (!ready) return 1;
+    Thread worker{};
+    if (R_FAILED(threadCreate(&worker, runCompanion, &nroPath, nullptr, 0x100000, 0x2c, -2))) return 1;
+    if (R_FAILED(threadStart(&worker))) {
+        threadClose(&worker);
+        return 1;
     }
-    if (batteryServiceReady) psmExit();
-    consoleExit(nullptr);
+    while (ui::frame()) {
+        sampleBattery();
+        session.update();
+        if (session.done) ui::quit();
+    }
+    session.stop();
+    threadWaitForExit(&worker);
+    threadClose(&worker);
     return 0;
 }

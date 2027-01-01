@@ -4,24 +4,57 @@ The companion runs on a homebrew-enabled Switch. It provides the installed-title
 catalog and streams packages from NXKit on the desktop over USB or the local
 network.
 
+## Desktop preview
+
+Run `just companion-preview` from the repo root. This builds the same Borealis
+views and transfer formatting as the Switch app, with simulated data and no
+USB, network or SD card access. Install Git, Make, CMake, Ninja, a C++17 compiler,
+SDL2 development files and an OpenGL 3 driver. Both builds fetch the
+[pinned Borealis source](https://github.com/xfangfang/borealis) into
+`switch/build/borealis` on first use.
+
+```sh
+just companion-preview
+just companion-preview install --light
+just companion-preview long
+just companion-preview --help
+```
+
+Use the arrow keys and Enter to select a row, Escape to go back, and X or Y
+for the connection shortcuts. Mouse clicks work on rows and footer actions.
+Press **N** or **P** to cycle through sample screens and **T** to switch themes.
+The address scene stands in for the Switch keyboard. Use the screen names
+from `--help` to start directly on a specific state.
+
+Edit `source/ui.cpp` for layout, `source/screens.cpp` for transfer values or
+`preview/main.cpp` for sample data. Close the preview and rerun the command
+for an incremental rebuild. Run `just test-companion-ui` to check controller
+and touch input. With an SDL offscreen driver and OpenGL, use these commands
+to run the tests and capture a frame without opening a window.
+
+```sh
+SDL_VIDEODRIVER=offscreen just test-companion-ui
+SDL_VIDEODRIVER=offscreen just companion-preview home --capture /tmp/nxkit.ppm
+```
+
 ## Build
 
 Run `just companion` from the repo root with Docker running. It builds
 `switch/nxkit-companion.nro` and copies it into the Go build. The `just run`,
 `just build`, and packaging recipes embed the NRO when that copy is present.
 With a local devkitPro setup, `make -C switch` builds the NRO directly and
-requires libnx, Switch curl, zlib, and zstd.
+requires CMake, Ninja, libnx, Switch GLFW, Mesa, curl, zlib and zstd.
+The Docker build uses the same CMake target with networking disabled.
 
-The NRO embeds `icon.jpg`, a 256 × 256 JPEG of the
-[desktop app icon](../go/resources/nxkit-icon-subtle-256.png) on a black background.
+Both headers use the generated [desktop app icon](../go/resources/nxkit-icon-subtle-256.png).
+The Homebrew Menu uses the 256 × 256 JPEG in `icon.jpg`.
 
 Run `just test-companion` with a C++17 compiler to test firmware parsing and
 rollback failure handling on the desktop.
 
 ## Connect and use
 
-Open **Tools** in NXKit on the computer and choose any tool under **Connected
-Switch**. For first-time setup, choose **Save Companion…** and save
+Open **Tools** in NXKit on the computer and choose **Connect Switch**. For first-time setup, choose **Save Companion…** and save
 `nxkit-companion.nro` in the SD card's `switch` folder. Open NXKit Companion
 from the Homebrew Menu on the Switch. All four desktop tools share the connection.
 
@@ -39,7 +72,8 @@ from the Homebrew Menu on the Switch. All four desktop tools share the connectio
 With Companion 1.21 and an updated desktop app, press **B** while idle on
 the Switch or choose **Details → Disconnect** on the computer to end the session on
 both devices. Over USB and Wi-Fi, the Switch normally checks for a desktop
-disconnect every half second. During a transfer, **B** still requests cancellation.
+disconnect every half second. During a cancellable transfer, press **B** to open
+the cancellation prompt, then **A** to cancel or **B** to continue.
 
 ### Update Companion
 
@@ -233,10 +267,10 @@ time overlapped with other work. **Fetch wait** measures the time the installer
 waits for data and is the value counted in the wall-clock total. Diagnostics
 also report bytes received and written so runs can be compared on the same work.
 
-Companion 1.13 updates the console and desktop progress about twice per second.
-On Wi-Fi, a separate worker draws the console and sends progress on its own
-connection. USB reports between transfers on the shared cable. Speed and free
-space still use one-second samples.
+Companion 1.24 renders the Borealis interface on the main thread. On Wi-Fi,
+a worker publishes progress to the interface and reports it to the desktop
+on a separate connection about twice per second. USB reports between transfers
+on the shared cable. Speed and free space use one-second samples.
 
 For a read-only terminal session, run
 `cd go && go run ./cmd/switchprobe -listen <desktop-ip>` and pair as usual.

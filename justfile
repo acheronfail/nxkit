@@ -107,9 +107,21 @@ vendor-hacbrewpack: _nxkit_image
 
 # Use the existing local toolchain image when available.
 companion:
+    make -C switch borealis
     @docker image inspect {{ nxkit_image }} >/dev/null 2>&1 || just _nxkit_image
-    docker run --rm --platform linux/amd64 --network none --entrypoint make -v "$PWD/switch:/src" -w /src {{ nxkit_image }}
+    docker run --rm --platform linux/amd64 --network none --entrypoint make -v "$PWD/switch:/src/switch" -v "$PWD/go/resources:/src/go/resources:ro" -w /src/switch {{ nxkit_image }} nro
     cp switch/nxkit-companion.nro go/gui/nxkit-companion.nro
+
+# Run the native companion UI with sample data. Pass --help for scene names.
+companion-preview *args:
+    make -C switch preview
+    switch/build/desktop/companion {{ args }}
+
+# Exercise native Borealis input with simulated data.
+test-companion-ui:
+    make -C switch preview
+    cmake --build switch/build/desktop --target test_ui
+    switch/build/desktop/test_ui
 
 test-companion:
     mkdir -p switch/build
