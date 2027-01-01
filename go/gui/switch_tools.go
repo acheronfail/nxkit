@@ -24,6 +24,7 @@ import (
 var companionNRO []byte
 
 type switchTools struct {
+	batch          *sdBatch
 	showConnection func()
 	session        *switchlink.Session
 	installs       installQueue
@@ -67,6 +68,7 @@ func (t *switchTools) update() {
 			t.snapshot = switchlink.Snapshot{}
 		}
 	}
+	t.advanceBatch()
 	t.installs.advance(t, t.deps)
 	for _, render := range t.render {
 		render(t.snapshot)

@@ -139,6 +139,39 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			return
 		}
 		path, entry := v.path, v.visible[v.selected]
+		if len(v.files.chosen) > 1 {
+			items := v.files.selection()
+			selected := slices.Clone(v.visible)
+			deps.chooseFolder("Choose where to extract the entries", func(parent string) {
+				if parent == "" || v.path != path {
+					return
+				}
+				run("Extracting entries", filepath.Base(path), func(ctx context.Context) (func(), error) {
+					image, err := packagefile.Open(path)
+					if err != nil {
+						return nil, err
+					}
+					defer image.Close()
+					var roots []browserEntry
+					groups := map[string][]browserEntry{}
+					for _, item := range items {
+						e := selected[item.index]
+						item.name = e.Name
+						if e.Partition == "" {
+							roots = append(roots, item)
+							continue
+						}
+						if _, exists := groups[e.Partition]; !exists {
+							roots = append(roots, browserEntry{name: e.Partition, dir: true})
+						}
+						groups[e.Partition] = append(groups[e.Partition], item)
+					}
+					dir, err := exportBrowserTree(ctx, parent, "", roots, func(name string) ([]browserEntry, error) { return groups[name], nil }, func(e browserEntry, _, dst string) error { return image.Export(ctx, selected[e.index], dst) })
+					return func() { setStatus("Extracted to "+dir, false) }, err
+				})
+			})
+			return
+		}
 		deps.saveFile("Save package entry", entry.Name, nil, func(destination string) {
 			if destination == "" || v.path != path {
 				return
@@ -208,6 +241,8 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	settings := widget.NewButton("Open Settings", deps.openSettings)
 	installButton.Importance = widget.HighImportance
 	header := container.NewVBox(switchFieldAction(container.NewVBox(source, sizes), container.NewCenter(installButton)), titles, warnings)
+	v.files.multi = deps.chooseFolder != nil
+	v.files.actions = []*widget.Button{save}
 	v.files.onOpen = func(browserEntry) {
 		if !save.Disabled() {
 			save.OnTapped()

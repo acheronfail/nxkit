@@ -1,8 +1,10 @@
 package gui
 
 import (
+	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -19,6 +21,16 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 		title: "SD card", description: "Browse files and copy them between your Switch and computer.",
 	}
 	var path string
+	var dropped []string
+	batchStatus := toolText("")
+	batchStatus.Hide()
+	report := func(msg string) {
+		setLabel(batchStatus, msg)
+		setToolVisible(batchStatus, msg != "")
+		if pane.onLayout != nil {
+			pane.onLayout()
+		}
+	}
 	var sourceIsFolder bool
 	selected := newWrappingPathLabel("")
 	feedback, setFeedback := newSwitchFeedback(pane)
@@ -50,6 +62,7 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 			setFeedback("Use NXKit Companion 1.15 or newer to copy folders.")
 			return
 		}
+		dropped = nil
 		path = input
 		sourceIsFolder = info.IsDir()
 		archive.SetChecked(false)
@@ -67,6 +80,24 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 
 	upload := widget.NewButton("Copy file", func() {
 		if t.session == nil || path == "" {
+			return
+		}
+		if len(dropped) > 1 {
+			var jobs []func() error
+			s, dir := t.session, folder
+			for _, file := range dropped {
+				jobs = append(jobs, func() error {
+					info, err := os.Stat(file)
+					if err != nil {
+						return err
+					}
+					if info.IsDir() {
+						return s.CopyFolder(file, dir, false)
+					}
+					return s.CopyFile(file, dir)
+				})
+			}
+			t.startBatch(jobs, report)
 			return
 		}
 		var err error
@@ -92,10 +123,38 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	uploadActions := container.NewVBox(subtleRule(), switchWorkflowFooter(upload))
 	uploadForm := switchControlPanel(newSectionHeading("Copy to SD card"), destination, chooseFolder,
 		localPicker, archive, overwrite, feedback, uploadActions)
-	browser := t.sdBrowser(pane, deps, &folder, setFolder)
+	browser := t.sdBrowser(pane, deps, &folder, setFolder, report)
 	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress,
-		connectionHint, browser, uploadForm)
+		batchStatus, connectionHint, browser, uploadForm)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
+	pane.onFiles = func(paths []string) {
+		if len(paths) == 1 {
+			pick(paths[0])
+			return
+		}
+		if len(paths) == 0 || !t.snapshot.Connected || t.snapshot.Job.Active() || !t.snapshot.Device.FileCopy {
+			return
+		}
+		for _, file := range paths {
+			info, err := os.Stat(file)
+			if err != nil {
+				setFeedback(err.Error())
+				return
+			}
+			if info.IsDir() && !t.snapshot.Device.FolderCopy {
+				setFeedback("Update NXKit Companion to copy folders.")
+				return
+			}
+		}
+		dropped = slices.Clone(paths)
+		path = paths[0]
+		sourceIsFolder = false
+		archive.SetChecked(false)
+		overwrite.SetChecked(false)
+		selected.SetText(fmt.Sprintf("%d items selected for upload", len(paths)))
+		setFeedback("")
+		t.update()
+	}
 	pane.onInvalid = setFeedback
 	pane.refresh = t.update
 	t.render = append(t.render, func(s switchlink.Snapshot) {
@@ -124,7 +183,7 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 		setToolVisible(chooseLocalFolder, deps.chooseFolder != nil && s.Device.FolderCopy)
 		setToolEnabled(chooseLocalFolder, ready && s.Device.FolderCopy)
 		setToolEnabled(chooseFolder, ready)
-		showOverwrite := path != "" && !sourceIsFolder && s.Device.FileReplace
+		showOverwrite := path != "" && len(dropped) == 0 && !sourceIsFolder && s.Device.FileReplace
 		if archive.Visible() != sourceIsFolder || overwrite.Visible() != showOverwrite {
 			setToolVisible(archive, sourceIsFolder)
 			setToolVisible(overwrite, showOverwrite)
@@ -136,6 +195,9 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 		setToolEnabled(archive, ready && s.Device.FolderCopy)
 		setToolEnabled(overwrite, ready && s.Device.FileReplace)
 		uploadText := "Copy file"
+		if len(dropped) > 1 {
+			uploadText = fmt.Sprintf("Copy %d items", len(dropped))
+		}
 		if sourceIsFolder {
 			uploadText = "Copy folder"
 		}
@@ -150,7 +212,7 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	return pane
 }
 
-func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, folder *string, setFolder func(string)) *fyne.Container {
+func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, folder *string, setFolder func(string), report func(string)) *fyne.Container {
 	var entries []switchlink.SDEntry
 	var selected string
 	var revision uint64
@@ -181,6 +243,15 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	files.sortBy.SetOptions([]string{"Name ↑", "Name ↓", "Type"})
 	download := widget.NewButtonWithIcon("Copy to computer…", theme.DownloadIcon(), func() {
 		session, version, name := t.session, revision, selected
+		if session != nil && len(files.chosen) > 1 {
+			items := files.selection()
+			deps.chooseFolder("Choose where to copy the files", func(parent string) {
+				if t.session == session && revision == version {
+					t.downloadBatch(parent, version, items, report)
+				}
+			})
+			return
+		}
 		if session == nil || name == "" {
 			return
 		}
@@ -220,15 +291,26 @@ func (t *switchTools) sdBrowser(pane *fileToolPane, deps toolsTabDependencies, f
 	})
 	download.Importance = widget.HighImportance
 	remove.Importance = widget.LowImportance
+	files.multi = deps.chooseFolder != nil
+	files.actions = []*widget.Button{download, remove}
 	fileActions := switchFooter(download, remove)
 	selectionHint := toolText("Select a file to copy it to your computer or delete it.")
 	selectionHint.Importance = widget.LowImportance
 	selection := container.NewStack(fileActions, selectionHint)
 	updateSelection := func() {
-		setToolVisible(fileActions, selected != "")
-		setToolVisible(selectionHint, selected == "" && len(files.visible) > 0 && canSelect)
-		setToolEnabled(download, canSelect && selected != "")
-		setToolEnabled(remove, canSelect && selected != "")
+		count := len(files.chosen)
+		valid := count > 0
+		for i := range files.chosen {
+			if files.visible[i].dir {
+				valid = false
+				break
+			}
+		}
+		setToolVisible(fileActions, valid)
+		setToolVisible(selectionHint, !valid && len(files.visible) > 0 && canSelect)
+		setToolEnabled(download, canSelect && valid)
+		setToolVisible(remove, count == 1)
+		setToolEnabled(remove, canSelect && count == 1 && selected != "")
 	}
 	files.onSelect = func(e browserEntry) {
 		selected = ""

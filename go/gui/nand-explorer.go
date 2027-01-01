@@ -2,6 +2,7 @@ package gui
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -69,13 +70,14 @@ type nandNode struct {
 type nandCopyProgressFunc func(string, int64)
 
 type nandExplorerDependencies struct {
-	chooseFile func(string, []nativeFileFilter, func(string))
-	saveFile   func(string, string, []nativeFileFilter, func(string))
-	updateUI   func(func())
+	chooseFolder func(string, func(string))
+	chooseFile   func(string, []nativeFileFilter, func(string))
+	saveFile     func(string, string, []nativeFileFilter, func(string))
+	updateUI     func(func())
 }
 
 func NandExplorerTab() fyne.CanvasObject {
-	return newNandExplorerTab(nandExplorerDependencies{
+	return newNandExplorerTab(nandExplorerDependencies{chooseFolder: chooseNativeDirectory,
 		chooseFile: chooseNativeFile,
 		saveFile:   saveNativeFile,
 		updateUI:   fyne.Do,
@@ -498,6 +500,8 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			selected = node
 			selection.TextStyle.Monospace = node.path != ""
 			switch {
+			case len(files.chosen) > 1:
+				selection.SetText(fmt.Sprintf("%d items selected", len(files.chosen)))
 			case node.path == "":
 				selection.SetText("Select a file to copy it to your computer.")
 			case node.isDir:
@@ -667,7 +671,36 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			node := selected
 			part := model.part
 			opened := model.raw
-			if operationRunning || node.path == "" || node.isDir {
+			if operationRunning || node.path == "" {
+				return
+			}
+			items, src := files.selection(), currentDir
+			if len(items) > 1 || node.isDir {
+				if deps.chooseFolder == nil {
+					return
+				}
+				deps.chooseFolder("Choose where to extract the selection", func(parent string) {
+					if parent == "" || opened != model.raw || part != model.part || operationRunning {
+						return
+					}
+					var dest string
+					runOperation("Extracting selection…", "Couldn’t copy the selection.", func() error {
+						var err error
+						dest, err = exportBrowserTree(context.Background(), parent, src, items, func(dir string) ([]browserEntry, error) {
+							children, err := model.children(dir)
+							var rows []browserEntry
+							for _, n := range children {
+								rows = append(rows, browserEntry{name: n.name, dir: n.isDir})
+							}
+							return rows, err
+						}, func(_ browserEntry, src, dst string) error { return model.copyFileOut(src, dst) })
+						return err
+					}, func(err error) {
+						if err == nil {
+							setStatus("Extracted to " + dest)
+						}
+					})
+				})
 				return
 			}
 			deps.saveFile("Save a copy from the dump", node.name, nil, func(destination string) {
@@ -684,6 +717,7 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			})
 		})
 		export.Importance = widget.HighImportance
+		files.multi = deps.chooseFolder != nil
 		files.onOpen = func(browserEntry) {
 			if !export.Disabled() {
 				export.OnTapped()
@@ -746,17 +780,18 @@ func newNandExplorerTab(deps nandExplorerDependencies) fyne.CanvasObject {
 			actions.Add(deleteButton)
 		}
 
+		files.actions = []*widget.Button{export, importButton, newFolder, deleteButton}
 		back := widget.NewButtonWithIcon("Partitions", theme.NavigateBackIcon(), showPartitions)
 
 		refreshPageControls = func() {
 			setToolEnabled(closeButton, !operationRunning)
 			setToolEnabled(back, !operationRunning)
 			files.setBusy(operationRunning)
-			setToolEnabled(export, !operationRunning && selected.path != "" && !selected.isDir)
+			setToolEnabled(export, !operationRunning && selected.path != "" && (!selected.isDir || files.multi))
 			if importButton != nil {
 				setToolEnabled(importButton, !operationRunning)
 				setToolEnabled(newFolder, !operationRunning)
-				setToolEnabled(deleteButton, !operationRunning && selected.path != "")
+				setToolEnabled(deleteButton, !operationRunning && selected.path != "" && len(files.chosen) == 1)
 			}
 		}
 		top := container.New(layout.NewCustomPaddedVBoxLayout(controlGap),

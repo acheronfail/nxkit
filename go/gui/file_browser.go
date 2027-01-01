@@ -36,6 +36,11 @@ type browserLocation struct {
 }
 
 type fileBrowser struct {
+	multi                            bool
+	chosen                           map[int]bool
+	anchor                           int
+	actions                          []*widget.Button
+	summary                          string
 	content                          *fyne.Container
 	list                             *browserList
 	search                           *widget.Entry
@@ -68,7 +73,7 @@ type browserList struct {
 }
 
 func newFileBrowser(rows int, navigate func(string)) *fileBrowser {
-	b := &fileBrowser{rows: rows, dir: "/", selected: -1, cursor: -1, pending: -1, navigate: navigate}
+	b := &fileBrowser{chosen: make(map[int]bool), anchor: -1, rows: rows, dir: "/", selected: -1, cursor: -1, pending: -1, navigate: navigate}
 	b.search = widget.NewEntry()
 	b.search.SetPlaceHolder("Search entries")
 	b.search.OnChanged = func(string) { b.filter() }
@@ -250,7 +255,8 @@ func (b *fileBrowser) show(dir string, entries []browserEntry) {
 }
 
 func (b *fileBrowser) filter() {
-	b.selected = -1
+	b.selected, b.anchor = -1, -1
+	clear(b.chosen)
 	b.lastTap = time.Time{}
 	query := strings.ToLower(strings.TrimSpace(b.search.Text))
 	b.visible = b.visible[:0]
@@ -299,6 +305,7 @@ func (b *fileBrowser) filter() {
 			text = "No matches. Try another name or clear the search."
 		}
 	}
+	b.summary = text
 	setLabel(b.status, text)
 	b.list.Refresh()
 	b.list.ScrollToTop()
@@ -308,21 +315,6 @@ func (b *fileBrowser) filter() {
 	b.content.Refresh()
 }
 
-func (b *fileBrowser) selectIndex(i int) {
-	if b.busy || i >= len(b.visible) || i < -1 {
-		return
-	}
-	b.selected = i
-	e := browserEntry{index: -1}
-	if i >= 0 {
-		e = b.visible[i]
-		b.list.ScrollTo(i)
-	}
-	b.list.Refresh()
-	if b.onSelect != nil {
-		b.onSelect(e)
-	}
-}
 func (b *fileBrowser) open(i int) {
 	if b.busy || i < 0 || i >= len(b.visible) {
 		return
@@ -351,6 +343,12 @@ func (l *browserList) TypedKey(k *fyne.KeyEvent) {
 	case fyne.KeyEnd:
 		b.selectIndex(len(b.visible) - 1)
 	case fyne.KeyReturn, fyne.KeyEnter, fyne.KeySpace:
+		if len(b.chosen) > 1 {
+			if len(b.actions) > 0 && !b.actions[0].Disabled() {
+				b.actions[0].OnTapped()
+			}
+			return
+		}
 		b.open(b.selected)
 	case fyne.KeyBackspace:
 		b.goTo(path.Dir(b.dir))
@@ -373,6 +371,10 @@ func (l *browserList) TypedShortcut(s fyne.Shortcut) {
 	}
 	if k, ok := s.(fyne.KeyboardShortcut); ok && k.Mod()&(fyne.KeyModifierControl|fyne.KeyModifierSuper) != 0 {
 		switch k.Key() {
+		case fyne.KeyA:
+			b.selectAll()
+		case fyne.KeyC:
+			b.copyPaths()
 		case fyne.KeyF:
 			b.focus(b.search)
 		case fyne.KeyL:
@@ -394,6 +396,7 @@ func (t browserTheme) Color(n fyne.ThemeColorName, v fyne.ThemeVariant) color.Co
 }
 
 type browserRow struct {
+	mod  fyne.KeyModifier
 	drag *browserEntry
 	last fyne.Position
 	widget.BaseWidget
@@ -435,7 +438,7 @@ func (r *browserRow) bind(i int) {
 	r.bg.FillColor = color.Transparent
 	if b.dropTarget != "" && path.Join(b.dir, e.name) == b.dropTarget {
 		r.bg.FillColor = nxkitThemeColor(fileListDropColor)
-	} else if i == b.selected {
+	} else if b.chosen[i] {
 		r.bg.FillColor = nxkitThemeColor(panelSelectionColor)
 	} else if i%2 == 1 {
 		r.bg.FillColor = nxkitThemeColor(fileListStripeColor)
@@ -448,12 +451,13 @@ func (r *browserRow) Tapped(_ *fyne.PointEvent) {
 		return
 	}
 	b.focus(b.list)
-	if b.selected == r.index && time.Since(b.lastTap) < 400*time.Millisecond || fyne.CurrentDevice().IsMobile() && b.visible[r.index].dir {
+	if r.mod == 0 && len(b.chosen) == 1 && b.selected == r.index && time.Since(b.lastTap) < 400*time.Millisecond || fyne.CurrentDevice().IsMobile() && b.visible[r.index].dir {
 		b.lastTap = time.Time{}
 		b.open(r.index)
 	} else {
 		b.lastTap = time.Now()
-		b.selectIndex(r.index)
+		b.choose(r.index, r.mod)
+		r.mod = 0
 	}
 }
 
@@ -475,20 +479,34 @@ func (b *fileBrowser) highlight(target string) {
 }
 func (r *browserRow) Dragged(event *fyne.DragEvent) {
 	b := r.browser
-	if b.busy || b.onDrag == nil || r.index < 0 || r.index >= len(b.visible) {
+	if b.busy || r.index < 0 || r.index >= len(b.visible) {
 		return
 	}
 	if r.drag == nil {
+		if !b.chosen[r.index] {
+			b.selectIndex(r.index)
+		}
 		e := b.visible[r.index]
 		r.drag = &e
 	}
 	r.last = event.AbsolutePosition
-	b.onDrag(*r.drag, r.last, false)
+	if b.onDrag != nil && len(b.chosen) == 1 {
+		b.onDrag(*r.drag, r.last, false)
+	}
 }
 func (r *browserRow) DragEnd() {
 	if r.drag != nil {
 		e := *r.drag
 		r.drag = nil
-		r.browser.onDrag(e, r.last, true)
+		b := r.browser
+		if b.onDrag != nil && len(b.chosen) == 1 {
+			b.onDrag(e, r.last, true)
+		}
+		if !b.busy && len(b.actions) > 0 {
+			copy := b.actions[0]
+			if !copy.Disabled() && positionInObject(r.last, copy) {
+				copy.OnTapped()
+			}
+		}
 	}
 }

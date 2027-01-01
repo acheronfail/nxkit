@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"context"
+	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -212,11 +214,16 @@ func newNRORomFSBrowser(owner *nroInspector, fs *romfs.RomFs, entries []romfs.En
 	b.save = widget.NewButtonWithIcon("Copy to computer…", theme.DocumentSaveIcon(), b.saveCopy)
 	b.save.Importance = widget.HighImportance
 	b.files = newFileBrowser(6, b.openDir)
+	b.files.multi = owner.deps.chooseFolder != nil
+	b.files.actions = []*widget.Button{b.save}
 	b.files.onSelect = func(e browserEntry) {
 		b.selected = ""
-		if e.index >= 0 && !e.dir {
+		if e.index >= 0 && (!e.dir || b.files.multi) {
 			b.selected = path.Join(b.dir, e.name)
 			b.selectionLabel.SetText(b.selected)
+			if len(b.files.chosen) > 1 {
+				b.selectionLabel.SetText(fmt.Sprintf("%d items", len(b.files.chosen)))
+			}
 		}
 		b.refreshControls()
 	}
@@ -262,6 +269,32 @@ func (b *nroRomFSBrowser) saveCopy() {
 		return
 	}
 	selected, info := b.selected, b.owner.current
+	items, src := b.files.selection(), b.dir
+	if len(items) > 1 || len(items) == 1 && items[0].dir {
+		b.owner.deps.chooseFolder("Choose where to extract the selection", func(parent string) {
+			if parent == "" || b.owner.browser != b {
+				return
+			}
+			b.owner.run("Extracting RomFS…", func() func() {
+				dir, err := exportBrowserTree(context.Background(), parent, src, items, func(name string) ([]browserEntry, error) {
+					entries, err := b.fs.ReadDir(name)
+					var rows []browserEntry
+					for _, e := range entries {
+						rows = append(rows, browserEntry{name: e.Name, dir: e.IsDir})
+					}
+					return rows, err
+				}, func(_ browserEntry, src, dst string) error { return info.saveRomFSFile(src, dst) })
+				return func() {
+					if err != nil {
+						b.owner.setStatus(err.Error())
+					} else {
+						b.owner.setStatus("Extracted to " + dir)
+					}
+				}
+			})
+		})
+		return
+	}
 	b.owner.deps.saveFile("Save a copy from RomFS", path.Base(selected), nil, func(destination string) {
 		if destination == "" || b.owner.browser != b {
 			return
