@@ -51,11 +51,12 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 		setActiveWindowDropHandler("")
 	})
 	setActiveWindowDropHandler(windowDropHandlerTools)
-	tab := newToolsTab(deps).content
+	view := newToolsTab(deps)
+	tab := view.content
 	window.SetContent(tab)
 	window.Resize(fyne.NewSize(480, 620))
 	tap := func(label string) { test.Tap(findVisibleButtonByText(t, tab, label)) }
-	tap("Inspect NRO")
+	view.tabs.picker.SetSelected("Inspect NRO")
 	tap("Choose NRO…")
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, tab, "Couldn’t inspect the NRO")
@@ -81,8 +82,8 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 		}
 	})
 	require.NotNil(t, list)
-	tap("Split & rejoin")
-	tap("Inspect NRO")
+	view.tabs.picker.SetSelected("Split & rejoin")
+	view.tabs.picker.SetSelected("Inspect NRO")
 	requireTabLabel(t, tab, "/")
 	list.Select(0)
 	applyUIUpdate(t, updates)
@@ -105,7 +106,8 @@ func TestToolsInspectNROAndBrowseRomFS(t *testing.T) {
 	requireTabLabel(t, tab, "/assets")
 	tap("App details")
 	requireTabLabel(t, tab, "Example Homebrew")
-	tap("Split & rejoin")
+	view.tabs.picker.SetSelected("Split & rejoin")
+	window.Resize(fyne.NewSize(960, 720))
 	inspect := findVisibleButtonByText(t, tab, "Inspect NRO")
 	position := fyne.CurrentApp().Driver().AbsolutePositionForObject(inspect).
 		Add(fyne.NewPos(inspect.Size().Width/2, inspect.Size().Height/2))

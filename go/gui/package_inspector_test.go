@@ -63,7 +63,7 @@ func TestPackageInspectorWorkflow(t *testing.T) {
 	test.Tap(findVisibleButtonByText(t, content, "Compare with original…"))
 	applyUIUpdate(t, updates)
 	requireTabLabelContaining(t, content, "Whole-file SHA-256 matches demo.nsp")
-	test.Tap(findVisibleButtonByText(t, content, "Use in Install titles"))
+	test.Tap(findVisibleButtonByText(t, content, "Add to queue"))
 	requireTabLabel(t, content, "Connect a Switch to install titles.")
 	requireTabLabel(t, content, filepath.Base(path))
 }

@@ -12,17 +12,14 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-func TestNXKitThemeUsesCompactSpacingAndText(t *testing.T) {
+func TestNXKitThemeUsesCompactSpacingAndReadableText(t *testing.T) {
 	nxkit := newNXKitTheme()
 	defaultTheme := theme.DefaultTheme()
 
 	for _, name := range []string{
 		string(theme.SizeNameInnerPadding),
 		string(theme.SizeNamePadding),
-		string(theme.SizeNameText),
-		string(theme.SizeNameHeadingText),
 		string(theme.SizeNameSubHeadingText),
-		string(theme.SizeNameCaptionText),
 		string(theme.SizeNameLineSpacing),
 	} {
 		sizeName := fyne.ThemeSizeName(name)
@@ -31,6 +28,9 @@ func TestNXKitThemeUsesCompactSpacingAndText(t *testing.T) {
 		}
 	}
 
+	if nxkit.Size(theme.SizeNameCaptionText) != 11 || nxkit.Size(theme.SizeNameText) != 14 || nxkit.Size(theme.SizeNameHeadingText) != 24 {
+		t.Fatal("unexpected desktop typography")
+	}
 	if got, want := nxkit.Size(theme.SizeNameInlineIcon), defaultTheme.Size(theme.SizeNameInlineIcon); got != want {
 		t.Fatalf("inline icon size = %v, want default %v", got, want)
 	}

@@ -175,7 +175,7 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 			pane.refresh()
 		}
 	})
-	installButton := widget.NewButton("Use in Install titles", func() {
+	installButton := widget.NewButtonWithIcon("Add to queue", theme.ContentAddIcon(), func() {
 		install.activate()
 		install.drop(v.path)
 	})
@@ -251,14 +251,15 @@ func newPackageInspector(deps toolsTabDependencies, install *fileToolPane) *file
 	})
 	reload := widget.NewButton("Reload title metadata", func() { pick(v.path) })
 	settings := widget.NewButton("Open Settings", deps.openSettings)
-	header := container.NewVBox(source, sizes, titles, warnings)
+	installButton.Importance = widget.HighImportance
+	header := container.NewVBox(switchFieldAction(container.NewVBox(source, sizes), installButton), titles, warnings)
 	browser := newSectionPanel(container.NewVBox(
 		container.NewBorder(nil, nil, v.partitions, nil, v.search), v.count, list, save,
 	))
 	verification := newSectionPanel(container.NewVBox(
 		container.NewGridWithColumns(2, verify, compare), hashes, comparison,
 	))
-	details := container.NewVBox(newSectionPanel(container.NewVBox(header, reload, settings)), browser, verification, installButton)
+	details := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), newSectionPanel(container.NewVBox(header, reload, settings)), browser, verification)
 	body := container.NewVBox(
 		newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap), dropHint,
 			container.New(layout.NewCustomPaddedHBoxLayout(controlGap), choose, folder), status, cancel)), details,

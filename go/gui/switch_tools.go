@@ -24,17 +24,18 @@ import (
 var companionNRO []byte
 
 type switchTools struct {
-	session       *switchlink.Session
-	installs      installQueue
-	deps          toolsTabDependencies
-	stop          chan struct{}
-	render        []func(switchlink.Snapshot)
-	snapshot      switchlink.Snapshot
-	folderBrowser func(switchlink.Snapshot)
-	connectMode   string
-	pairAddress   string
-	connectionErr string
-	usbHelpShown  bool
+	showConnection func()
+	session        *switchlink.Session
+	installs       installQueue
+	deps           toolsTabDependencies
+	stop           chan struct{}
+	render         []func(switchlink.Snapshot)
+	snapshot       switchlink.Snapshot
+	folderBrowser  func(switchlink.Snapshot)
+	connectMode    string
+	pairAddress    string
+	connectionErr  string
+	usbHelpShown   bool
 }
 
 func newSwitchTools(deps toolsTabDependencies) (*switchTools, *fileToolPane, *fileToolPane, *fileToolPane) {
@@ -167,7 +168,7 @@ func rollbackDestination(plan switchlink.UpdateRollback) string {
 
 func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
-		title: "Browse installed titles", description: "See base titles, updates, and DLC on the connected Switch.",
+		title: "Installed titles", description: "See base titles, updates, and DLC on the connected Switch.",
 	}
 	var all, filtered []switchlink.Title
 	var revision, artworkRevision uint64
@@ -393,7 +394,7 @@ func (t *switchTools) browsePane(deps toolsTabDependencies) *fileToolPane {
 				pane.onLayout()
 			}
 		})
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), feedback, browser)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), feedback, browser)
 	pane.toolDropTarget = newToolDropTarget(body, nil)
 	pane.refresh = func() { t.update() }
 	t.render = append(t.render, func(s switchlink.Snapshot) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -66,13 +67,30 @@ func companionInfo(device switchlink.Device, bundled string) string {
 	return strings.Join(parts, "  ·  ")
 }
 
-func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) fyne.CanvasObject {
-	addresses, _ := switchlink.LANAddresses()
-	address := widget.NewSelect(addresses, nil)
+func (t *switchTools) connection(deps toolsTabDependencies, onLayout func()) fyne.CanvasObject {
+	return t.connectionControls(deps, onLayout, switchlink.LANAddresses)
+}
+
+func (t *switchTools) connectionControls(deps toolsTabDependencies, onLayout func(), listAddresses func() ([]string, error)) fyne.CanvasObject {
+	address := widget.NewSelect(nil, nil)
 	address.PlaceHolder = "IPv4 address"
-	if t.pairAddress == "" && len(addresses) > 0 {
-		t.pairAddress = addresses[0]
+	single := newPathLabel("")
+	network := container.NewBorder(nil, nil, widget.NewLabel("Local IP"), nil, container.NewStack(address, single))
+	refreshAddresses := func() {
+		addresses, _ := listAddresses()
+		if !slices.Contains(addresses, t.pairAddress) {
+			t.pairAddress = ""
+			if len(addresses) > 0 {
+				t.pairAddress = addresses[0]
+			}
+		}
+		address.SetOptions(addresses)
+		setToolVisible(network, len(addresses) > 0)
+		setToolVisible(single, len(addresses) == 1)
+		setToolVisible(address, len(addresses) > 1)
+		setLabel(single, t.pairAddress)
 	}
+	refreshAddresses()
 	statusLabel := toolHeading("")
 	status, setStatus := newActivityStatus(statusLabel)
 	instructions := toolText("")
@@ -87,7 +105,7 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		}
 	}
 	wifi := widget.NewButton("Start Wi-Fi pairing", func() {
-		startConnection(func() (*switchlink.Session, error) { return switchlink.Start(address.Selected) },
+		startConnection(func() (*switchlink.Session, error) { return switchlink.Start(t.pairAddress) },
 			"Could not start Wi-Fi pairing.")
 	})
 	usb := widget.NewButton("Connect USB", func() {
@@ -98,6 +116,9 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 	mode := widget.NewRadioGroup([]string{"USB", "Wi-Fi"}, func(selected string) {
 		if t.connectMode != selected {
 			t.connectMode = selected
+			if selected == "Wi-Fi" {
+				refreshAddresses()
+			}
 			t.connectionErr = ""
 			t.update()
 		}
@@ -136,14 +157,18 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 	})
 	thisAddress := container.NewVBox(newSectionHeading("Manual address"), switchFieldAction(pairing, copyAddress))
 	thisCode := container.NewBorder(nil, nil, widget.NewLabel("Pairing code"), nil, code)
-	wifiControls := container.NewVBox(
-		widget.NewLabel("This computer’s local IP address"),
-		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), address, wifi),
-		toolText("Use the address on the same network as your Switch."),
-	)
+	refresh := widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() {
+		refreshAddresses()
+		t.connectionErr = ""
+		t.update()
+	})
+	refresh.Importance = widget.LowImportance
+	wifiControls := container.NewVBox(network, container.NewHBox(wifi, refresh))
 	usbControls := container.NewHBox(usb)
 	connectionOptions := container.New(layout.NewCustomPaddedVBoxLayout(switchControlRowGap),
-		mode, container.NewStack(usbControls, wifiControls))
+		mode, instructions, container.NewStack(usbControls, wifiControls))
+	pairingHelp := toolText("")
+	setup := container.NewVBox(subtleRule(), toolText("First time? Save NXKit Companion to the switch folder on your SD card."), container.NewHBox(save))
 	bundled := companionDisplayVersion(companionNRO)
 	update := widget.NewButton("Update companion", func() {
 		session := t.session
@@ -173,10 +198,11 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 	var render func(switchlink.Snapshot)
 	details := widget.NewButton("Details", func() { expanded = !expanded; render(t.snapshot) })
 	details.Importance = widget.LowImportance
-	setup := newSectionHeading("Connect your Switch")
-	connected := container.NewBorder(nil, nil, nil, container.NewHBox(update, details), status)
-	tools := container.New(layout.NewRowWrapLayout(), save, copyDiagnostics, stop)
-	panel := container.New(layout.NewCustomPaddedVBoxLayout(switchControlRowGap), connected, setup, instructions, usbHelp, connectionOptions, thisCode, thisAddress, extra, tools)
+
+	connected := container.NewBorder(nil, nil, nil, details, status)
+	actions := container.New(layout.NewRowWrapLayout(), update, usbHelp, stop, copyDiagnostics)
+	copyDiagnostics.Importance = widget.LowImportance
+	panel := container.New(layout.NewCustomPaddedVBoxLayout(switchControlRowGap), connected, connectionOptions, pairingHelp, thisCode, thisAddress, extra, actions, setup)
 	var lastState string
 
 	render = func(s switchlink.Snapshot) {
@@ -185,14 +211,14 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		layoutChanged := connectionOptions.Visible() == active || wifiControls.Visible() != usingWiFi
 		setToolVisible(connectionOptions, !active)
 		mode.SetSelected(t.connectMode)
-		if address.Selected != t.pairAddress {
+		if t.pairAddress != "" && address.Selected != t.pairAddress {
 			address.SetSelected(t.pairAddress)
 		}
 		setToolVisible(usbControls, !usingWiFi)
 		setToolVisible(wifiControls, usingWiFi)
-		setToolEnabled(wifi, address.Selected != "")
+		setToolEnabled(wifi, t.pairAddress != "")
 		setToolVisible(thisAddress, s.Address != "" && !s.Paired)
-		setToolVisible(thisCode, s.Transport == "Wi-Fi" && !s.Paired)
+		setToolVisible(thisCode, s.Transport == "Wi-Fi" && !s.Paired && s.PairCode != "")
 		if !s.Connected {
 			expanded = false
 		}
@@ -203,21 +229,30 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		if details.Text != detailText {
 			details.SetText(detailText)
 		}
-		setToolVisible(setup, !s.Connected)
+
 		setToolVisible(details, s.Connected)
-		setToolVisible(stop, active && (!s.Connected || expanded))
-		setToolEnabled(stop, !s.Connected || !s.Job.Active())
+		setToolVisible(stop, active)
+		stopText := "Disconnect"
+		if !s.Connected {
+			stopText = "Cancel connection"
+		}
+		if stop.Text != stopText {
+			stop.SetText(stopText)
+		}
+		busy := s.Connected && (s.Job.Active() || t.installs.running)
+		setToolEnabled(stop, !busy)
 		setToolVisible(usbHelp, runtime.GOOS == "linux" && s.USBAccessDenied)
 		showTools := !s.Connected || expanded
 		setToolVisible(copyDiagnostics, showTools && s.Diagnostics != "")
-		setToolVisible(save, showTools && len(companionNRO) > 0)
-		setToolVisible(tools, save.Visible() || copyDiagnostics.Visible() || stop.Visible())
+		setToolVisible(setup, !active && len(companionNRO) > 0)
+
 		canUpdate := len(companionNRO) > 0 && s.Device.FileCopy
 		newer := newerCompanion(bundled, s.Device.Version)
 		updated := s.Job.Action == "update" && s.Job.State == "complete"
 		offered := canUpdate && !updated && !newerCompanion(s.Device.Version, bundled)
 		setToolVisible(update, s.Connected && offered && (newer || expanded || s.Device.Version == ""))
-		setToolEnabled(update, s.Connected && offered && !s.Job.Active() && !t.installs.running)
+		setToolEnabled(update, s.Connected && offered && !busy)
+		setToolVisible(actions, stop.Visible() || update.Visible() || usbHelp.Visible() || copyDiagnostics.Visible())
 		info := companionInfo(s.Device, bundled)
 		setLabel(extra, info)
 		setToolVisible(extra, expanded && info != "")
@@ -249,7 +284,11 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 					message, importance = "Companion update stopped. "+s.Job.Message, widget.DangerImportance
 				}
 			}
-			setLabel(instructions, "")
+			if busy {
+				setLabel(pairingHelp, "Wait for the current task to finish before disconnecting.")
+			} else {
+				setLabel(pairingHelp, "")
+			}
 		case s.Transport == "USB":
 			message = s.USBIssue
 			if message == "" {
@@ -258,30 +297,31 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 				importance = widget.WarningImportance
 			}
 			if runtime.GOOS == "linux" && s.USBAccessDenied {
-				setLabel(instructions, "Check Linux USB permissions. NXKit will keep trying to connect.")
+				setLabel(pairingHelp, "Check Linux USB permissions. NXKit will keep trying to connect.")
 			} else {
-				setLabel(instructions, "Connect a USB data cable and press Y in NXKit Companion.")
+				setLabel(pairingHelp, "Connect a USB data cable and press Y in NXKit Companion.")
 			}
 		case s.Paired:
 			message = "Waiting for the Switch to respond"
 			importance = widget.WarningImportance
-			setLabel(instructions, "Keep NXKit Companion open. Start a new session to pair again.")
+			setLabel(pairingHelp, "Keep NXKit Companion open. Start a new session to pair again.")
 		case active && s.DiscoveryName != "":
 			message = "Discoverable as " + s.DiscoveryName
-			setLabel(instructions, "Press A in NXKit Companion. Enter the four-digit code on your first connection.")
+			setLabel(pairingHelp, "Press A in NXKit Companion. Enter the four-digit code on your first connection.")
 		case active:
 			message = "Waiting for the Switch to pair"
-			setLabel(instructions, "Press X in NXKit Companion and enter the manual address. The four-digit code is needed once.")
+			setLabel(pairingHelp, "Press X in NXKit Companion and enter the manual address. The four-digit code is needed once.")
 		default:
-			if usingWiFi && len(addresses) == 0 {
-				message = "Connect to a local network to start Wi-Fi pairing."
+			if usingWiFi && t.pairAddress == "" {
+				message = "Connect to a local network, then select Refresh."
 				importance = widget.WarningImportance
-			}
-			if len(companionNRO) > 0 {
-				setLabel(instructions, "Open NXKit Companion on the Switch. First time? Save it to the switch folder on your SD card.")
+				setLabel(instructions, "")
+			} else if usingWiFi {
+				setLabel(instructions, "Use the same network as your Switch.")
 			} else {
-				setLabel(instructions, "Build the companion with just companion and place its NRO in the switch folder on the SD card.")
+				setLabel(instructions, "Open NXKit Companion and connect a USB data cable.")
 			}
+			setLabel(pairingHelp, "")
 		}
 		if !active && t.connectionErr != "" {
 			message, importance = t.connectionErr, widget.DangerImportance
@@ -292,15 +332,17 @@ func (t *switchTools) connection(deps toolsTabDependencies, pane *fileToolPane) 
 		}
 		statusChanged := setStatus(message, active && !s.Connected && s.USBIssue == "")
 		setToolVisible(connected, message != "" || details.Visible())
-		layoutState := fmt.Sprint(active, s.Connected, expanded, update.Visible(), tools.Visible(), thisCode.Visible(), thisAddress.Visible())
+		setToolVisible(pairingHelp, pairingHelp.Text != "")
+		setToolVisible(instructions, instructions.Text != "")
+		layoutState := fmt.Sprint(t.pairAddress, len(address.Options), active, s.Connected, expanded, update.Visible(), copyDiagnostics.Visible(), thisCode.Visible(), thisAddress.Visible(), usbHelp.Visible(), pairingHelp.Text, extra.Text)
 		if layoutState != lastState {
 			lastState = layoutState
 			layoutChanged = true
 			panel.Refresh()
 		}
-		setToolVisible(instructions, instructions.Text != "")
-		if (layoutChanged || statusChanged) && pane.onLayout != nil {
-			pane.onLayout()
+
+		if (layoutChanged || statusChanged) && onLayout != nil {
+			onLayout()
 		}
 	}
 	t.render = append(t.render, render)

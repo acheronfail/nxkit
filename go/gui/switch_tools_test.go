@@ -18,10 +18,10 @@ import (
 
 func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(newNXKitTheme())
-	tools, browse, install, files := newSwitchTools(defaultToolsTabDependencies())
-	panes := []*fileToolPane{browse, install, files}
+	tools, _, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	connection := tools.connectionControls(tools.deps, nil, func() ([]string, error) { return []string{"192.0.2.17"}, nil })
 	var mode *widget.RadioGroup
-	visitTabWidgets(browse.region, func(object fyne.CanvasObject) {
+	visitTabWidgets(connection, func(object fyne.CanvasObject) {
 		if choice, ok := object.(*widget.RadioGroup); ok {
 			mode = choice
 		}
@@ -29,26 +29,22 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	require.NotNil(t, mode)
 	check := func(usb, wifi, disconnect bool) {
 		t.Helper()
-		for _, pane := range panes {
-			seen := map[string]bool{}
-			visitTabWidgets(pane.region, func(object fyne.CanvasObject) {
-				if button, ok := object.(*widget.Button); ok {
-					seen[button.Text] = true
-				}
-			})
-			require.Equal(t, usb, seen["Connect USB"], pane.title)
-			require.Equal(t, wifi, seen["Start Wi-Fi pairing"], pane.title)
-			require.Equal(t, disconnect, seen["Disconnect"], pane.title)
-		}
+		seen := map[string]bool{}
+		visitTabWidgets(connection, func(object fyne.CanvasObject) {
+			if button, ok := object.(*widget.Button); ok {
+				seen[button.Text] = true
+			}
+		})
+		require.Equal(t, usb, seen["Connect USB"])
+		require.Equal(t, wifi, seen["Start Wi-Fi pairing"])
+		require.Equal(t, disconnect, seen["Cancel connection"])
 	}
 	check(true, false, false)
 	mode.SetSelected("Wi-Fi")
 	check(false, true, false)
-	for _, pane := range panes {
-		requireTabLabel(t, pane.region, "This computer’s local IP address")
-	}
+	requireTabLabel(t, connection, "Use the same network as your Switch.")
 
-	window := test.NewTempWindow(t, container.NewVScroll(browse.region))
+	window := test.NewTempWindow(t, container.NewVScroll(connection))
 	window.Resize(fyne.NewSize(360, 620))
 	for _, render := range tools.render {
 		render(switchlink.Snapshot{Transport: "Wi-Fi", PairCode: "4321", Address: "192.0.2.5:8080", Diagnostics: "Pairing started"})
@@ -56,7 +52,7 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	window.Content().Refresh()
 	check(false, false, true)
 	var code *widget.Label
-	visitTabWidgets(browse.region, func(object fyne.CanvasObject) {
+	visitTabWidgets(connection, func(object fyne.CanvasObject) {
 		if label, ok := object.(*widget.Label); ok && label.Text == "4321" {
 			code = label
 		}
@@ -66,9 +62,7 @@ func TestSwitchConnectionModeIsExclusiveAndShared(t *testing.T) {
 	require.GreaterOrEqual(t, code.Size().Width, codeWidth+2*theme.InnerPadding())
 	tools.connectionErr = "Could not start Wi-Fi pairing. Address unavailable."
 	tools.update()
-	for _, pane := range panes {
-		requireTabLabel(t, pane.region, tools.connectionErr)
-	}
+	requireTabLabel(t, connection, tools.connectionErr)
 	mode.SetSelected("USB")
 	check(true, false, false)
 	require.Empty(t, tools.connectionErr)
@@ -88,8 +82,8 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	originalNRO := companionNRO
 	t.Cleanup(func() { companionNRO = originalNRO })
 	companionNRO = nil
-	_, _, _, withoutBundle := newSwitchTools(defaultToolsTabDependencies())
-	require.False(t, findButtonByText(t, withoutBundle.region, "Update companion").Visible())
+	withoutBundle, _, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	require.False(t, findButtonByText(t, withoutBundle.connection(withoutBundle.deps, nil), "Update companion").Visible())
 	companionNRO = make([]byte, 32)
 	copy(companionNRO[16:], "NRO0")
 	deps := defaultToolsTabDependencies()
@@ -98,10 +92,11 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	}
 	tools, browse, install, copyFile := newSwitchTools(deps)
 	refresh := findVisibleButtonByText(t, browse.region, "Refresh")
-	addFiles := findVisibleButtonByText(t, install.region, "Add files…")
+	addFiles := findVisibleButtonByText(t, install.action, "Add files…")
 	chooseFile := findVisibleButtonByText(t, copyFile.region, "Choose file…")
 	chooseFolder := findVisibleButtonByText(t, copyFile.region, "Choose SD folder…")
-	update := findButtonByText(t, copyFile.region, "Update companion")
+	connection := tools.connection(deps, nil)
+	update := findButtonByText(t, connection, "Update companion")
 	require.False(t, update.Visible())
 	checkDisabled := func(controls ...fyne.Disableable) {
 		for _, control := range controls {
@@ -110,14 +105,14 @@ func TestConnectedSwitchToolsRequireAConnection(t *testing.T) {
 	}
 	checkDisabled(refresh, chooseFile, update, chooseFolder)
 	require.False(t, addFiles.Disabled(), "files can be selected before connecting")
-	require.NotNil(t, findVisibleButtonByText(t, browse.region, "Connect USB"))
+	require.NotNil(t, findVisibleButtonByText(t, connection, "Connect USB"))
 	requireTabLabel(t, install.region, "Drop files here")
 	requireTabLabel(t, copyFile.region, "Connect a Switch to access its SD card.")
 	install.drop("example.nsz")
 	copyFile.drop("example.nro")
 	require.Empty(t, tools.installs.files)
 	requireTabLabelContaining(t, install.region, "example.nsz")
-	require.False(t, findVisibleButtonByText(t, install.region, "Connect USB").Disabled())
+	require.False(t, findVisibleButtonByText(t, connection, "Connect USB").Disabled())
 
 	s := switchlink.Snapshot{Transport: "Wi-Fi", Paired: true, Connected: true}
 	render := func() {
@@ -479,8 +474,9 @@ func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
 	}
 	app := test.NewTempApp(t)
 	app.Settings().SetTheme(newNXKitTheme())
-	tools, browse, _, _ := newSwitchTools(defaultToolsTabDependencies())
-	window := test.NewTempWindow(t, container.NewVScroll(browse.region))
+	tools, _, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	connection := tools.connection(tools.deps, nil)
+	window := test.NewTempWindow(t, container.NewVScroll(connection))
 	window.Resize(fyne.NewSize(640, 540))
 	previous := mainWindow
 	mainWindow = window
@@ -505,7 +501,7 @@ func TestLinuxUSBAccessHelpOncePerSession(t *testing.T) {
 	render(waiting)
 	render(denied)
 	require.Nil(t, overlays.Top())
-	test.Tap(findVisibleButtonByText(t, browse.region, "USB permissions…"))
+	test.Tap(findVisibleButtonByText(t, connection, "USB permissions…"))
 	require.NotNil(t, overlays.Top())
 	test.Tap(findButtonByText(t, overlays.Top().(*widget.PopUp).Content, "Close"))
 	render(switchlink.Snapshot{})
@@ -610,4 +606,53 @@ func TestLaunchWarningChoicesAndTimeout(t *testing.T) {
 	s.Job.State, s.Job.LaunchWarning = "canceled", ""
 	render(s)
 	require.Nil(t, overlays.Top())
+}
+
+func TestConnectionAddressRecoveryAndBusyDisconnect(t *testing.T) {
+	useTabTestApp(t)
+	tools, _, _, _ := newSwitchTools(defaultToolsTabDependencies())
+	var addresses []string
+	controls := tools.connectionControls(tools.deps, nil, func() ([]string, error) { return addresses, nil })
+	tools.connectMode = "Wi-Fi"
+	tools.update()
+	start := findVisibleButtonByText(t, controls, "Start Wi-Fi pairing")
+	require.True(t, start.Disabled())
+	requireTabLabel(t, controls, "Connect to a local network, then select Refresh.")
+	refresh := findVisibleButtonByText(t, controls, "Refresh")
+	addresses = []string{"192.0.2.10"}
+	test.Tap(refresh)
+	require.False(t, start.Disabled())
+	requireTabLabel(t, controls, addresses[0])
+	var selector *widget.Select
+	findSelector := func(o fyne.CanvasObject) {
+		if s, ok := o.(*widget.Select); ok {
+			selector = s
+		}
+	}
+	visitTabWidgets(controls, findSelector)
+	require.Nil(t, selector)
+	addresses = append(addresses, "192.0.2.20")
+	test.Tap(refresh)
+	visitTabWidgets(controls, findSelector)
+	require.NotNil(t, selector)
+	selector.SetSelected(addresses[1])
+	test.Tap(refresh)
+	require.Equal(t, addresses[1], tools.pairAddress)
+	addresses = nil
+	test.Tap(refresh)
+	require.True(t, start.Disabled())
+	s := switchlink.Snapshot{Transport: "USB", Connected: true, Paired: true, Job: switchlink.Job{ID: 1, State: "running", Action: "copy-file"}}
+	render := func() {
+		tools.snapshot = s
+		for _, f := range tools.render {
+			f(s)
+		}
+	}
+	render()
+	stop := findVisibleButtonByText(t, controls, "Disconnect")
+	require.True(t, stop.Disabled())
+	requireTabLabelContaining(t, controls, "before disconnecting")
+	s.Job.State = "complete"
+	render()
+	require.False(t, stop.Disabled())
 }

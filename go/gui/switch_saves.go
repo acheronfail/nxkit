@@ -83,7 +83,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 	var entries []switchlink.SaveEntry
 	var checking bool
 	var exportChoices, restoreChoices []saveChoice
-	var inventoryRevision, catalogRevision uint64
+	var inventoryRevision, catalogRevision, artworkRevision uint64
 	var inventoryPending bool
 	var entriesCount, titleCount, userCount int
 	var titles, titleChoices []saveTitle
@@ -127,8 +127,11 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		}
 	})
 	filters := []nativeFileFilter{extensionFilter("NXKit save backups", switchlink.SaveBackupExtension)}
-	export := widget.NewButton("Export all…", func() {
-		session, title, user := t.session, exportTitle, exportProfile
+	exportSaves := func(title string) {
+		if t.session == nil || !t.snapshot.Connected || t.snapshot.Job.Active() {
+			return
+		}
+		session, user := t.session, exportProfile
 		name := "Switch saves " + time.Now().Format("2006-01-02 150405") + switchlink.SaveBackupExtension
 		deps.saveFile("Export Switch saves", name, filters, func(path string) {
 			if session == nil || t.session != session {
@@ -141,7 +144,8 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 			setExportFeedback("")
 			t.update()
 		})
-	})
+	}
+	export := widget.NewButton("Export all…", func() { exportSaves(exportTitle) })
 	export.Importance = widget.HighImportance
 
 	pick := func(path string) {
@@ -196,7 +200,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 			t.update()
 		}
 	}
-	targetRow := switchFieldAction(widget.NewLabel("Restore to"), profileTarget)
+	targetRow := container.NewBorder(nil, nil, widget.NewLabel("Restore to"), nil, profileTarget)
 	restore := widget.NewButton("Restore saves…", func() {
 		session, backup, user := t.session, archive, target
 		if session == nil || len(entries) == 0 {
@@ -238,11 +242,11 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 	restore.Importance = widget.HighImportance
 
 	exportPanel := switchControlPanel(switchFieldAction(newSectionHeading("Export saves"), refresh), availability,
-		switchFieldAction(widget.NewLabel("Users"), profile), switchPickerRow(chooseTitle, titleName), selection,
-		exportFeedback, widget.NewSeparator(), switchWorkflowFooter(export))
+		container.NewBorder(nil, nil, widget.NewLabel("Users"), nil, profile), switchPickerRow(chooseTitle, titleName), selection,
+		exportFeedback, subtleRule(), switchWorkflowFooter(export))
 	restorePanel := switchControlPanel(newSectionHeading("Restore saves"), switchPickerRow(chooseBackup, fileName),
-		fileSummary, targetRow, restoreFeedback, widget.NewSeparator(), switchWorkflowFooter(restore))
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), t.saveJobFeedback(pane), exportPanel, restorePanel)
+		fileSummary, targetRow, restoreFeedback, subtleRule(), switchWorkflowFooter(restore))
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.saveJobFeedback(pane), exportPanel, restorePanel)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setRestoreFeedback
 	pane.refresh = t.update
@@ -276,7 +280,8 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 		if updateTitleBrowser != nil {
 			updateTitleBrowser(s, titleChoices, choicesChanged)
 		}
-		previewChanged := choicesChanged || previewTitle != exportTitle
+		previewChanged := choicesChanged || previewTitle != exportTitle || artworkRevision != s.ArtworkRevision
+		artworkRevision = s.ArtworkRevision
 		if previewChanged {
 			previewTitle, previewProfile = exportTitle, exportProfile
 			name := exportTitle
@@ -286,7 +291,7 @@ func (t *switchTools) savesPane(deps toolsTabDependencies) *fileToolPane {
 				name = titles[i].name
 			}
 			setLabel(titleName, name)
-			matches = updateSavePreview(matchCount, preview, filterSaveTitles(titleChoices, exportTitle, all))
+			matches = t.updateSavePreview(matchCount, preview, filterSaveTitles(titleChoices, exportTitle, all), exportSaves)
 		}
 		setToolVisible(exportPanel, s.Connected)
 		setToolVisible(restorePanel, s.Connected && s.Device.SaveBackups)

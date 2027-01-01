@@ -15,6 +15,14 @@ func SettingsTab() fyne.CanvasObject {
 }
 
 func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) fyne.CanvasObject {
+	return settingsContent(chooseFile, nil)
+}
+
+func settingsWithCompanion(open func()) fyne.CanvasObject {
+	return settingsContent(chooseNativeFile, open)
+}
+
+func settingsContent(chooseFile func(string, []nativeFileFilter, func(string)), open func()) fyne.CanvasObject {
 	status := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	path := newWrappingPathLabel("")
 	feedback := widget.NewLabel("")
@@ -108,15 +116,16 @@ func newSettingsTab(chooseFile func(string, []nativeFileFilter, func(string))) f
 
 	keysPanel := newSectionPanel(container.New(layout.NewCustomPaddedVBoxLayout(controlGap),
 		newSectionHeading("Prod keys"),
-		description,
-		widget.NewSeparator(),
-		status, path,
-		container.New(layout.NewCustomPaddedHBoxLayout(controlGap), chooseKeys, reloadKeys, clearKeys),
+		switchFieldAction(container.NewVBox(status, path), chooseKeys), description, subtleRule(), container.NewHBox(reloadKeys, clearKeys),
 		feedback, locations,
 	))
 	content = container.New(layout.NewCustomPaddedVBoxLayout(panelGap), keysPanel)
 	if state.updates != nil && updateEnabled() {
 		content.Add(state.updates.panel())
+	}
+	if open != nil {
+		companion := container.NewVBox(newSectionHeading("Switch companion"), toolText("Connect to check the installed version and update the Switch app."))
+		content.Add(newSectionPanel(switchFieldAction(companion, widget.NewButton("Connection…", open))))
 	}
 	footer := container.NewHBox(layout.NewSpacer(), version)
 

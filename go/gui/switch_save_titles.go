@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/switchlink"
 )
@@ -87,7 +88,7 @@ func saveTitleCount(count int) string {
 	return fmt.Sprintf("%d titles", count)
 }
 
-func updateSavePreview(summary *widget.Label, preview *fyne.Container, titles []saveTitle) int {
+func (t *switchTools) updateSavePreview(summary *widget.Label, preview *fyne.Container, titles []saveTitle, export func(string)) int {
 	const previewLimit = 3
 	var count, shared int
 	users := make(map[string]bool)
@@ -121,7 +122,13 @@ func updateSavePreview(summary *widget.Label, preview *fyne.Container, titles []
 		label := toolHeading(title.name)
 		details := toolText(title.saveDetails())
 		details.Importance = widget.LowImportance
-		rows = append(rows, container.New(layout.NewCustomPaddedVBoxLayout(0), label, details))
+		icon := newSwitchTitleImage()
+		t.updateTitleImage(icon, t.snapshot.CatalogRevision, title.id)
+		var action fyne.CanvasObject
+		if len(titles) > 1 {
+			action = container.NewCenter(widget.NewButton("Export…", func() { export(title.id) }))
+		}
+		rows = append(rows, container.NewVBox(subtleRule(), container.NewBorder(nil, nil, container.NewCenter(icon), action, container.NewThemeOverride(container.New(layout.NewCustomPaddedVBoxLayout(0), label, details), rowTextTheme{theme.Current()}))))
 	}
 	if remaining := len(titles) - previewLimit; remaining > 0 {
 		text := fmt.Sprintf("And %d more titles", remaining)

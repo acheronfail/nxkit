@@ -15,6 +15,7 @@ import (
 // exactly one job at a time and checks space again after each installation.
 type installQueue struct {
 	files       []string
+	sizes       map[string]int64
 	target      string
 	completed   int
 	lastName    string
@@ -59,6 +60,10 @@ func (q *installQueue) add(paths []string) string {
 			issues = append(issues, filepath.Base(path)+" — "+err.Error())
 			continue
 		}
+		if q.sizes == nil {
+			q.sizes = make(map[string]int64)
+		}
+		q.sizes[path] = pkg.Size()
 		pkg.Close()
 		if len(q.files) == 0 {
 			q.completed = 0
@@ -131,6 +136,7 @@ func (q *installQueue) finish(job switchlink.Job) {
 	}
 	q.completed++
 	q.lastName = filepath.Base(q.head())
+	delete(q.sizes, q.head())
 	q.files = q.files[1:]
 	q.retry = false
 	q.failure = ""

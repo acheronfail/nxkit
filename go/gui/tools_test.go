@@ -322,6 +322,8 @@ func TestToolsConversionCanReviewAnotherFormatDuringAJob(t *testing.T) {
 
 	tab := newToolsTab(deps)
 	defer tab.close()
+	window := test.NewTempWindow(t, tab.content)
+	window.Resize(fyne.NewSize(960, 720))
 	tap := func(text string) { test.Tap(findVisibleButtonByText(t, tab.content, text)) }
 	tap("Convert package")
 	tap("Choose package…")
@@ -340,7 +342,7 @@ func TestToolsConversionCanReviewAnotherFormatDuringAJob(t *testing.T) {
 	requireTabLabel(t, tab.content, "cartridge.xcz")
 
 	tap("Activity (1)")
-	tap("Compress NSP · Starting…")
+	openActivityEntry(t, window, "Compress NSP", "Starting…")
 	tap("Cancel")
 	waitForClosed(t, job.canceled, "NSP compression to be canceled")
 	applyUIUpdate(t, updates)
@@ -406,20 +408,12 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	var revealed string
 	deps.reveal = func(path string) error { revealed = path; return nil }
 
-	tab := newToolsTab(deps).content
-	tabs := newAppTabs(container.NewTabItem("Tools", tab), container.NewTabItem("Settings", widget.NewLabel("Settings")))
-	window := test.NewTempWindow(t, tabs.content)
-	window.Resize(fyne.NewSize(480, 500))
+	view := newToolsTab(deps, container.NewTabItem("Settings", widget.NewLabel("Settings")))
+	tabs, tab := view.tabs, view.content
+	window := test.NewTempWindow(t, tab)
+	window.Resize(fyne.NewSize(960, 720))
 	tap := func(label string) { test.Tap(findVisibleButtonByText(t, tab, label)) }
-	var picker *fyne.Container
-	visitTabWidgets(tab, func(object fyne.CanvasObject) {
-		if group, ok := object.(*fyne.Container); ok {
-			if _, ok := group.Layout.(*toolsPickerLayout); ok {
-				picker = group
-			}
-		}
-	})
-	require.NotNil(t, picker)
+	picker := tabs.scroll
 	countIndicators := func() int {
 		count := 0
 		visitTabWidgets(picker, func(object fyne.CanvasObject) {
@@ -432,7 +426,7 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 		})
 		return count
 	}
-	require.Zero(t, visibleButtonCountByText(tab, "Activity"))
+	require.False(t, findVisibleButtonByText(t, tab, "Activity").Disabled())
 	require.Zero(t, countIndicators())
 	tap("Choose file…")
 	tap("Split")
@@ -446,16 +440,16 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	waitForClosed(t, decompressStarted, "decompression to start")
 	require.Equal(t, 2, countIndicators())
 
-	tabs.SelectIndex(1)
+	tap("Settings")
 	close(reportSplit)
 	applyUIUpdate(t, updates)
-	require.Equal(t, 1, tabs.selected, "background progress changed the app tab")
-	tabs.SelectIndex(0)
+	require.Equal(t, "Settings", tabs.items[tabs.selected].Text, "background progress changed the app tab")
+	tap("Convert package")
 	requireTabLabel(t, tab, "Decompressing NSZ…")
 
 	tap("Activity (2)")
-	requireTabLabel(t, tab, "backup.bin")
-	tap("Split file · 37%")
+	requireTabLabel(t, window.Canvas().Overlays().Top().(*widget.PopUp).Content, "backup.bin")
+	openActivityEntry(t, window, "Split file", "37%")
 	requireTabLabel(t, tab, "Splitting file · 37% · 3 B of 8 B")
 	var viewport *container.Scroll
 	visitTabWidgets(tab, func(object fyne.CanvasObject) {
@@ -480,17 +474,17 @@ func TestToolsActivityTracksConcurrentJobsAcrossToolSwitches(t *testing.T) {
 	requireTabLabel(t, tab, "Canceled")
 	require.Zero(t, countIndicators())
 	require.Empty(t, revealed, "background completion revealed an output")
-	tap("Activity (2)")
-	tap("Decompress NSZ · Complete")
+	tap("Activity")
+	openActivityEntry(t, window, "Decompress NSZ", "Complete")
 	requireTabLabel(t, tab, "NSZ decompressed")
 	tap("Show output")
 	require.Equal(t, output, revealed)
 	tap("Dismiss")
-	tap("Activity (1)")
-	tap("Split file · Canceled")
+	tap("Activity")
+	openActivityEntry(t, window, "Split file", "Canceled")
 	requireTabLabel(t, tab, "Canceled")
 	tap("Dismiss")
-	require.Zero(t, visibleButtonCountByText(tab, "Activity"))
+	require.False(t, findVisibleButtonByText(t, tab, "Activity").Disabled())
 	require.Zero(t, visibleButtonCountByText(tab, "Activity (1)"))
 }
 
@@ -520,71 +514,45 @@ func TestToolsDropOnPickerAndDetailAtDesktopAndCompactWidths(t *testing.T) {
 		dispatchWindowDrop(position, []fyne.URI{storage.NewFileURI(path)})
 	}
 	for _, width := range []float32{960, 480} {
-		tab := newToolsTab(deps).content
+		view := newToolsTab(deps)
+		tab := view.content
 		window.SetContent(tab)
-		window.Resize(fyne.NewSize(width, 560))
-		split := findVisibleButtonByText(t, tab, "Split & rejoin")
-		convert := findVisibleButtonByText(t, tab, "Convert package")
-		inspectNRO := findVisibleButtonByText(t, tab, "Inspect NRO")
-		driver := fyne.CurrentApp().Driver()
-		splitPosition := driver.AbsolutePositionForObject(split)
-		convertPosition := driver.AbsolutePositionForObject(convert)
-		if width == 480 {
-			require.Equal(t, splitPosition.Y, convertPosition.Y)
-			require.Less(t, splitPosition.X, convertPosition.X)
-		} else {
-			require.Less(t, splitPosition.Y, convertPosition.Y)
-			require.Equal(t, splitPosition.X, convertPosition.X)
+		window.Resize(fyne.NewSize(width, 720))
+		selectTool := func(name string) {
+			if width == 480 {
+				view.tabs.picker.SetSelected(name)
+			} else {
+				test.Tap(findVisibleButtonByText(t, tab, name))
+			}
 		}
-		var pickerSurface *panelBackground
-		var pickerScroll *container.Scroll
-		headings := make(map[string]*widget.RichText)
-		visitTabWidgets(tab, func(object fyne.CanvasObject) {
-			if surface, ok := object.(*panelBackground); ok && surface.fillName == panelSurfaceColor && pickerSurface == nil {
-				pickerSurface = surface
+		dropTool := func(name, path string) {
+			if width == 480 {
+				selectTool(name)
+				drop(view.tabs.page, path)
+			} else {
+				drop(findVisibleButtonByText(t, tab, name), path)
 			}
-			if scroll, ok := object.(*container.Scroll); ok && pickerScroll == nil {
-				pickerScroll = scroll
-			}
-			if heading, ok := object.(*widget.RichText); ok {
-				headings[heading.String()] = heading
-			}
-		})
-		require.NotNil(t, pickerSurface)
-		fileHeading := headings["FILES"]
-		require.NotNil(t, fileHeading)
-		require.NotNil(t, pickerScroll)
-		lastChoiceBottom := driver.AbsolutePositionForObject(inspectNRO).Y + inspectNRO.Size().Height
-		if width == 480 {
-			require.Greater(t, pickerScroll.Content.Size().Height, pickerScroll.Size().Height)
-		} else {
-			pickerBottom := driver.AbsolutePositionForObject(pickerSurface).Y + pickerSurface.Size().Height
-			require.Less(t, lastChoiceBottom, pickerBottom, "the desktop picker should enclose all tool choices")
 		}
-		drop(convert, packagePath)
+		require.Equal(t, width == 480, view.tabs.picker.Visible())
+		dropTool("Convert package", packagePath)
 		requireTabLabel(t, tab, "demo.NSZ")
 		requireTabLabel(t, tab, "demo.nsp")
 		require.False(t, findVisibleButtonByText(t, tab, "Decompress").Disabled())
-		test.Tap(split)
+		selectTool("Split & rejoin")
 		selectSplitMode(t, tab, "Rejoin parts")
-		drop(split, folder)
+		dropTool("Split & rejoin", folder)
 		requireTabLabel(t, tab, "pack_split.nsp")
-		requireTabLabel(t, tab, "pack_split_merged.nsp")
-		test.TapCanvas(window.Canvas(), driver.AbsolutePositionForObject(fileHeading).Add(fyne.NewPos(12, fileHeading.Size().Height/2)))
 		requireTabLabel(t, tab, "pack_split_merged.nsp")
 		drop(findVisibleButtonByText(t, tab, "Choose another first part…"), replacement)
 		requireTabLabel(t, tab, "replacement.00")
 		requireTabLabel(t, tab, "replacement")
 		require.Zero(t, visibleButtonCountByText(tab, "Cancel"))
 
-		switchHeading := headings["CONNECTED SWITCH"]
-		require.NotNil(t, switchHeading)
-		require.Greater(t, driver.AbsolutePositionForObject(switchHeading).Y, lastChoiceBottom)
-		pickerScroll.ScrollToBottom()
-		send := findVisibleButtonByText(t, tab, "SD Card")
-		require.True(t, positionInObject(driver.AbsolutePositionForObject(send).Add(fyne.NewPos(5, 5)), pickerScroll))
-		drop(send, replacement)
-		require.NotNil(t, findVisibleButtonByText(t, tab, "Connect USB"))
+		dropTool("SD card", replacement)
+		test.Tap(findVisibleButtonByText(t, tab, "Connect Switch"))
+		popup := window.Canvas().Overlays().Top().(*widget.PopUp)
+		require.NotNil(t, findVisibleButtonByText(t, popup.Content, "Connect USB"))
+		popup.Hide()
 		requireTabLabel(t, tab, "Connect a Switch to access its SD card.")
 	}
 }
@@ -672,8 +640,8 @@ func TestToolsSplitArchiveAndMergeFromFolder(t *testing.T) {
 	require.Equal(t, original, data)
 	require.FileExists(t, input)
 	require.FileExists(t, firstPart)
-	tap("Activity (2)")
-	tap("Split file · Completed with warning")
+	tap("Activity")
+	openActivityEntry(t, window, "Split file", "Completed with warning")
 	requireTabLabel(t, tab, "File split with warning")
 }
 
@@ -808,4 +776,12 @@ func applyUIUpdate(t *testing.T, updates <-chan func()) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for a UI update")
 	}
+}
+
+func openActivityEntry(t *testing.T, w fyne.Window, title, status string) {
+	t.Helper()
+	popup := w.Canvas().Overlays().Top().(*widget.PopUp)
+	requireTabLabel(t, popup.Content, status)
+	test.Tap(findVisibleButtonByText(t, popup.Content, title))
+	require.Nil(t, w.Canvas().Overlays().Top())
 }

@@ -77,6 +77,8 @@ func (toolProgressLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 }
 
 type fileToolPane struct {
+	viewport *container.Scroll
+	action   fyne.CanvasObject
 	*toolDropTarget
 	title        string
 	description  string

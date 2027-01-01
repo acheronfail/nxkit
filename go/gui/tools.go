@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 	"github.com/acheronfail/nxkit/lib/keys"
 	"github.com/acheronfail/nxkit/lib/nsz"
@@ -44,6 +45,7 @@ func defaultToolsTabDependencies() toolsTabDependencies {
 }
 
 type toolsTab struct {
+	tabs        *appTabs
 	content     fyne.CanvasObject
 	refreshKeys func()
 	close       func()
@@ -68,20 +70,17 @@ type fileTool struct {
 	run               func(ctx context.Context, path, destination string, archive, inPlace bool, keyset *keys.Keys, progress tools.ProgressFunc) (fileToolResult, error)
 }
 
-func newToolsTab(deps toolsTabDependencies) toolsTab {
+func newToolsTab(deps toolsTabDependencies, extra ...*container.TabItem) toolsTab {
 	split := newSplitAndRejoinTool(deps)
 	convert := newPackageConversionTool(deps)
 	live, browse, install, sdCard := newSwitchTools(deps)
 	inspect := newPackageInspector(deps, install)
-	workspace := newToolsWorkspace(
-		toolsPickerGroup{heading: "Files", items: []toolsPickerItem{
-			split, convert, singleToolItem(inspect), singleToolItem(newNROInspector(deps)),
-		}},
-		toolsPickerGroup{heading: "Connected Switch", items: []toolsPickerItem{
-			singleToolItem(browse), singleToolItem(install), singleToolItem(sdCard), singleToolItem(live.savesPane(deps)),
-		}},
-	)
-	return toolsTab{content: workspace, switchBusy: func() bool {
+	workspace := newToolsWorkspace(live, []toolsPickerItem{
+		singleToolItem(browse), singleToolItem(install), singleToolItem(sdCard), singleToolItem(live.savesPane(deps)),
+		singleToolItem(inspect), convert, split, singleToolItem(newNROInspector(deps)),
+	}, extra...)
+	workspace.picker.SetSelected(split.title)
+	return toolsTab{tabs: workspace, content: workspace.content, switchBusy: func() bool {
 		return live.installs.running || live.session != nil && live.session.Snapshot().Job.Active()
 	}, refreshKeys: func() {
 		for _, pane := range convert.panes {

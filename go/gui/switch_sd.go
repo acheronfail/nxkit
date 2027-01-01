@@ -17,7 +17,7 @@ import (
 
 func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	pane := &fileToolPane{
-		title: "SD Card", description: "Browse the Switch SD card, copy files, and delete files.",
+		title: "SD card", description: "Browse the Switch SD card, copy files, and delete files.",
 	}
 	var path string
 	var sourceIsFolder bool
@@ -91,9 +91,9 @@ func (t *switchTools) sdCardPane(deps toolsTabDependencies) *fileToolPane {
 	localPicker := container.NewBorder(nil, nil, container.NewHBox(choose, chooseLocalFolder), nil, selected)
 	destination := container.NewBorder(nil, nil, widget.NewLabel("Destination"), nil, folderPath)
 	uploadForm := switchControlPanel(newSectionHeading("Copy to SD card"), destination, chooseFolder,
-		localPicker, archive, overwrite, feedback, widget.NewSeparator(), switchWorkflowFooter(upload))
+		localPicker, archive, overwrite, feedback, subtleRule(), switchWorkflowFooter(upload))
 	browser := t.sdBrowser(pane, deps, &folder, setFolder)
-	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), t.connection(deps, pane), progress,
+	body := container.New(layout.NewCustomPaddedVBoxLayout(panelGap), progress,
 		connectionHint, browser, uploadForm)
 	pane.toolDropTarget = newToolDropTarget(body, pick)
 	pane.onInvalid = setFeedback

@@ -38,7 +38,7 @@ func newPanelBackground(fill, stroke fyne.ThemeColorName) *panelBackground {
 
 func newSectionPanel(content fyne.CanvasObject) *fyne.Container {
 	return container.NewStack(
-		newPanelBackground(panelSurfaceColor, theme.ColorNameSeparator),
+		newPanelBackground(panelSurfaceColor, fileListBorderColor),
 		container.New(layout.NewCustomPaddedLayout(panelInset, panelInset, panelInset, panelInset), content),
 	)
 }

@@ -1,9 +1,11 @@
 package gui
 
 import (
+	"image/color"
 	"slices"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
@@ -13,49 +15,124 @@ import (
 const lastTabPreference = "lastTab"
 
 type appTabs struct {
-	content      *fyne.Container
-	page         *fyne.Container
-	items        []*container.TabItem
-	highlights   []*panelBackground
-	picker       *widget.Select
-	selected     int
-	OnSelected   func(*container.TabItem)
-	OnUnselected func(*container.TabItem)
+	content, rail                *fyne.Container
+	rows                         map[*container.TabItem]*fyne.Container
+	spinners                     map[*container.TabItem]*widget.Activity
+	scroll                       *container.Scroll
+	connection, activity         *fyne.Container
+	page                         *fyne.Container
+	items                        []*container.TabItem
+	highlights                   []*panelBackground
+	picker                       *widget.Select
+	selected                     int
+	onChange                     func(*container.TabItem)
+	connectionMenu, activityMenu headerPopover
+	dropOnSidebar                func(fyne.Position, []fyne.URI)
+	OnSelected                   func(*container.TabItem)
+	OnUnselected                 func(*container.TabItem)
 }
 
 func newAppTabs(items ...*container.TabItem) *appTabs {
-	tabs := &appTabs{
-		page:       container.NewStack(items[0].Content),
-		items:      items,
-		highlights: make([]*panelBackground, len(items)),
+	t := &appTabs{
+		items: items, page: container.NewStack(items[0].Content),
+		rows:     map[*container.TabItem]*fyne.Container{},
+		spinners: map[*container.TabItem]*widget.Activity{},
 	}
 	labels := make([]string, len(items))
-	buttons := make([]fyne.CanvasObject, len(items))
+	list := container.New(layout.NewCustomPaddedVBoxLayout(3))
+	var settings fyne.CanvasObject
+	icons := map[string]fyne.Resource{
+		"Installed titles": theme.GridIcon(), "Install titles": theme.DownloadIcon(), "SD card": theme.FolderOpenIcon(), "Save backups": theme.DocumentSaveIcon(),
+		"Inspect package": theme.SearchIcon(), "Convert package": theme.SearchReplaceIcon(), "Split & rejoin": theme.ContentCutIcon(), "NAND Explorer": theme.StorageIcon(),
+		"Inspect NRO": theme.FileApplicationIcon(), "NRO Forwarder": theme.ComputerIcon(), "Payload Injector": theme.UploadIcon(), "Settings": theme.SettingsIcon(),
+	}
 	for i, item := range items {
 		labels[i] = item.Text
 		setToolVisible(item.Content, i == 0)
-		button := widget.NewButton(item.Text, func() { tabs.SelectIndex(i) })
+		button := widget.NewButtonWithIcon(item.Text, icons[item.Text], func() { t.SelectIndex(i) })
+		button.Alignment = widget.ButtonAlignLeading
 		button.Importance = widget.LowImportance
-		selection := newPanelBackground(panelSelectionColor, theme.ColorNamePrimary)
-		setToolVisible(selection, i == 0)
-		tabs.highlights[i] = selection
-		buttons[i] = container.NewStack(selection, button)
-	}
-	tabs.picker = widget.NewSelect(labels, nil)
-	tabs.picker.SetSelectedIndex(0)
-	tabs.picker.OnChanged = func(string) { tabs.SelectIndex(tabs.picker.SelectedIndex()) }
 
-	rail := container.New(appTabRailLayout{},
-		container.New(layout.NewCustomPaddedHBoxLayout(0), buttons...),
-		container.NewStack(tabs.picker),
-	)
-	bar := container.NewStack(
-		newPanelBackground(panelSurfaceColor, theme.ColorNameSeparator),
-		container.New(layout.NewCustomPaddedLayout(5, 5, 3, 3), rail),
-	)
-	header := container.New(layout.NewCustomPaddedLayout(8, 0, tabContentPadding, tabContentPadding), bar)
-	tabs.content = container.NewBorder(header, nil, nil, nil, tabs.page)
-	return tabs
+		bg := newPanelBackground(panelSelectionColor, "")
+		setToolVisible(bg, i == 0)
+		t.highlights = append(t.highlights, bg)
+		spinner := widget.NewActivity()
+		spinner.Hide()
+		t.spinners[item] = spinner
+		mark := container.NewGridWrap(fyne.NewSquareSize(13), spinner)
+		row := container.NewStack(navigationButton(button, bg), container.NewBorder(nil, nil, nil, container.NewCenter(mark), layout.NewSpacer()))
+		t.rows[item] = row
+		switch item.Text {
+		case "Installed titles":
+			list.Add(newSectionHeading("Switch"))
+		case "Inspect package":
+			list.Add(newSectionHeading("Files"))
+		case "Inspect NRO":
+			list.Add(newSectionHeading("Homebrew"))
+		case "Settings":
+			settings = row
+			continue
+		}
+		list.Add(row)
+	}
+	t.picker = widget.NewSelect(labels, nil)
+	t.picker.PlaceHolder = "Tools"
+	t.picker.SetSelectedIndex(0)
+	t.picker.OnChanged = func(name string) {
+		if name != "" {
+			t.SelectIndex(t.picker.SelectedIndex())
+		}
+	}
+	t.scroll = container.NewVScroll(list)
+	logo := func(name string, c fyne.ThemeColorName) *widget.TextSegment {
+		return &widget.TextSegment{Text: name, Style: widget.RichTextStyle{Inline: true, TextStyle: fyne.TextStyle{Bold: true}, ColorName: c, SizeName: theme.SizeNameHeadingText}}
+	}
+	brand := widget.NewRichText(logo("NX", theme.ColorNamePrimary), logo("Kit", theme.ColorNameError))
+	surface := newPanelBackground(panelSurfaceColor, "")
+	surface.cornerRadius = 0
+	t.rail = container.NewStack(surface, container.New(layout.NewCustomPaddedLayout(11, 12, 11, 11), container.NewBorder(brand, settings, nil, nil, t.scroll)))
+	t.connection = container.NewStack()
+	t.activity = container.NewStack()
+
+	pickerWidth := canvas.NewRectangle(color.Transparent)
+	pickerWidth.SetMinSize(fyne.NewSize(162, 1))
+	pickerSlot := container.NewStack(pickerWidth, t.picker)
+	bar := container.New(layout.NewCustomPaddedLayout(10, 10, 14, 16), container.NewBorder(nil, nil, container.NewHBox(pickerSlot, t.connection), t.activity))
+	header := container.NewVBox(bar, subtleRule())
+	work := container.NewBorder(header, nil, nil, nil, t.page)
+	t.content = container.New(&sidebarLayout{tabs: t, pickerSlot: pickerSlot}, t.rail, work)
+	return t
+}
+
+func navigationButton(button *widget.Button, bg *panelBackground) fyne.CanvasObject {
+	return container.NewStack(bg, container.NewThemeOverride(button, navTheme{theme.Current(), bg}))
+}
+
+type navTheme struct {
+	fyne.Theme
+	highlight *panelBackground
+}
+
+func (t navTheme) Color(name fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
+	if name == theme.ColorNameForeground && t.highlight.Visible() {
+		return t.Theme.Color(theme.ColorNamePrimary, v)
+	}
+	return t.Theme.Color(name, v)
+}
+
+func (t navTheme) Size(name fyne.ThemeSizeName) float32 {
+	if name == theme.SizeNameInnerPadding {
+		return 8
+	}
+	return t.Theme.Size(name)
+}
+
+func subtleRule() fyne.CanvasObject {
+	rule := newPanelBackground(fileListBorderColor, "")
+	rule.cornerRadius = 0
+	height := canvas.NewRectangle(color.Transparent)
+	height.SetMinSize(fyne.NewSize(1, 1))
+	return container.NewStack(rule, height)
 }
 
 func (t *appTabs) rememberSelection(preferences fyne.Preferences, onSelected func(*container.TabItem)) {
@@ -78,6 +155,7 @@ func (t *appTabs) Select(item *container.TabItem) {
 }
 
 func (t *appTabs) SelectIndex(index int) {
+	t.dismissPopovers()
 	if index < 0 || index >= len(t.items) || index == t.selected {
 		return
 	}
@@ -92,26 +170,35 @@ func (t *appTabs) SelectIndex(index int) {
 	t.items[previous].Content.Hide()
 	t.items[index].Content.Show()
 	t.page.Objects = []fyne.CanvasObject{t.items[index].Content}
+	if t.onChange != nil {
+		t.onChange(t.items[index])
+	}
 	t.content.Refresh()
 	if t.OnSelected != nil {
 		t.OnSelected(t.items[index])
 	}
 }
 
-// The compact picker keeps every tab available when the complete row cannot fit.
-type appTabRailLayout struct{}
-
-func (appTabRailLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	buttons, picker := objects[0].MinSize(), objects[1].MinSize()
-	return fyne.NewSize(picker.Width, max(buttons.Height, picker.Height))
+type sidebarLayout struct {
+	tabs       *appTabs
+	pickerSlot *fyne.Container
 }
 
-func (appTabRailLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	buttons, picker := objects[0], objects[1]
-	showButtons := size.Width >= buttons.MinSize().Width
-	setToolVisible(buttons, showButtons)
-	setToolVisible(picker, !showButtons)
-	for _, object := range objects {
-		object.Resize(size)
+func (*sidebarLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.NewSize(540, 400) }
+
+func (l *sidebarLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	rail, work := objects[0], objects[1]
+	wide := size.Width >= 840 && size.Height >= 640
+	setToolVisible(rail, wide)
+	setToolVisible(l.pickerSlot, !wide)
+	setToolVisible(l.tabs.picker, !wide)
+	var width float32
+	if wide {
+		width = 202
+		rail.Resize(fyne.NewSize(width, size.Height))
 	}
+	work.Move(fyne.NewPos(width, 0))
+	work.Resize(fyne.NewSize(size.Width-width, size.Height))
+	l.tabs.connectionMenu.fit()
+	l.tabs.activityMenu.fit()
 }

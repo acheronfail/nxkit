@@ -2,28 +2,16 @@ package gui
 
 import (
 	"fmt"
-	"image/color"
-	"iter"
+	"slices"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/acheronfail/nxkit/lib/switchlink"
 )
-
-const (
-	toolsPickerWidth         = 208
-	toolsWideLayout          = 620
-	toolsPaneGap             = 14
-	toolsCompactPickerHeight = 148
-	toolsPickerTrailingInset = 4
-)
-
-type toolsPickerGroup struct {
-	heading string
-	items   []toolsPickerItem
-}
 
 type toolsPickerItem struct {
 	title       string
@@ -37,277 +25,295 @@ func singleToolItem(pane *fileToolPane) toolsPickerItem {
 	return toolsPickerItem{title: pane.title, description: toolText(pane.description), panes: []*fileToolPane{pane}}
 }
 
-func newToolsWorkspace(groups ...toolsPickerGroup) fyne.CanvasObject {
-	type activityEntry struct {
-		pane     *fileToolPane
-		link     *widget.Button
-		filename *widget.Label
-		row      *fyne.Container
-		rule     *widget.Separator
+func newToolsWorkspace(live *switchTools, items []toolsPickerItem, extra ...*container.TabItem) *appTabs {
+	type page struct {
+		item   toolsPickerItem
+		tab    *container.TabItem
+		active *fileToolPane
+		detail *fyne.Container
+		scroll *container.Scroll
+		modes  *widget.RadioGroup
 	}
-	type toolChoice struct {
-		item      toolsPickerItem
-		pane      *fileToolPane
-		selection *panelBackground
-		outline   *panelBackground
-		spinner   *widget.Activity
-		modes     *widget.RadioGroup
-		entries   []activityEntry
-	}
+	pages := map[*container.TabItem]*page{}
+	var all []*container.TabItem
 
-	pickerLayout := &toolsPickerLayout{columns: 1}
-	picker := container.New(pickerLayout)
-	pickerContent := container.New(layout.NewCustomPaddedLayout(0, 0, 0, toolsPickerTrailingInset), picker)
-	pickerScroll := container.NewVScroll(pickerContent)
-	pickerPanel := newSectionPanel(pickerScroll)
-	var choices []*toolChoice
-	var selected *toolChoice
-	activityRows := container.NewVBox()
-	drawer := newSectionPanel(activityRows)
-	drawer.Hide()
-	detail := container.NewStack()
-	modeSlot := container.NewStack()
-	modeSlot.Hide()
-	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(2, 6, 1, 8),
-		container.New(layout.NewCustomPaddedVBoxLayout(10), drawer, modeSlot, detail)))
-	activity := widget.NewButtonWithIcon("Activity", theme.HistoryIcon(), nil)
-	activity.Hide()
-
-	title := newPageTitleSegment("")
-	titleText := widget.NewRichText(title)
-	titleText.Wrapping = fyne.TextWrapWord
-	description := container.NewStack()
-	header := container.New(layout.NewCustomPaddedVBoxLayout(6),
-		container.NewBorder(nil, nil, nil, container.NewVBox(activity), titleText),
-		description,
-	)
-	workArea := container.New(toolsWorkAreaLayout{}, header, scroll)
-	workspace := container.New(toolsWorkspaceLayout{picker: picker, grid: pickerLayout, scroll: pickerScroll},
-		pickerPanel, workArea)
-	content := newPaddedTabContent(workspace)
-
-	selectPane := func(choice *toolChoice, pane *fileToolPane) {
-		drawer.Hide()
-		if selected != choice {
-			if selected != nil {
-				selected.selection.Hide()
-				selected.outline.Hide()
-			}
-			selected = choice
-			choice.selection.Show()
-			choice.outline.Show()
-			title.Text = choice.item.title
-			titleText.Refresh()
-			description.Objects = []fyne.CanvasObject{choice.item.description}
-			modeSlot.Objects = nil
-			if choice.modes != nil {
-				modeSlot.Objects = []fyne.CanvasObject{choice.modes}
-			}
-			setToolVisible(modeSlot, choice.modes != nil)
-		}
-		choice.pane = pane
-		detail.Objects = []fyne.CanvasObject{pane.region}
-		if choice.modes != nil {
-			for i, candidate := range choice.item.panes {
-				if candidate == pane && choice.modes.Selected != choice.item.modes[i] {
-					choice.modes.SetSelected(choice.item.modes[i])
-					break
-				}
-			}
-		}
-		pane.refresh()
-		content.Refresh()
-		scroll.ScrollToTop()
-	}
-	updateActivity := func() {
-		count := 0
-		layoutChanged := false
-		for _, choice := range choices {
-			active := false
-			for _, entry := range choice.entries {
-				job := entry.pane.job
-				visible := job != nil
-				setToolVisible(entry.rule, visible && count > 0)
-				if visible != entry.row.Visible() {
-					setToolVisible(entry.row, visible)
-					layoutChanged = true
-				}
-				if !visible {
-					continue
-				}
-				count++
-				active = active || job.running()
-				if label := entry.pane.title + " · " + job.activityStatus(); label != entry.link.Text {
-					entry.link.SetText(label)
-				}
-				setLabel(entry.filename, job.inputName)
-			}
-			if active != choice.spinner.Visible() {
-				if active {
-					choice.spinner.Show()
-					choice.spinner.Start()
-				} else {
-					choice.spinner.Stop()
-					choice.spinner.Hide()
-				}
-			}
-		}
-		text := fmt.Sprintf("Activity (%d)", count)
-		if activity.Text != text {
-			activity.SetText(text)
-		}
-		setToolVisible(activity, count > 0)
-		if count == 0 {
-			drawer.Hide()
-		}
-		if layoutChanged {
-			content.Refresh()
-		} else if drawer.Visible() {
-			drawer.Refresh()
-		}
-	}
-	activity.OnTapped = func() {
-		setToolVisible(drawer, !drawer.Visible())
-		if drawer.Visible() {
-			scroll.ScrollToTop()
-		}
-		content.Refresh()
-	}
-
-	dropOnChoice := func(choice *toolChoice, path string) {
-		if choice.item.drop != nil {
-			choice.item.drop(choice.pane, path)
-		} else {
-			choice.pane.drop(path)
-		}
-	}
-	var targets []*toolDropTarget
-	addTool := func(item toolsPickerItem) {
-		choice := &toolChoice{item: item, pane: item.panes[0]}
-		choices = append(choices, choice)
-		button := widget.NewButton(item.title, func() { selectPane(choice, choice.pane) })
-		button.Alignment = widget.ButtonAlignLeading
-		button.Importance = widget.LowImportance
-		choice.selection = newPanelBackground(panelSelectionColor, "")
-		choice.selection.Hide()
-		choice.outline = newPanelBackground("", theme.ColorNamePrimary)
-		choice.outline.Hide()
-		choice.spinner = widget.NewActivity()
-		choice.spinner.Hide()
-		indicator := container.NewGridWrap(fyne.NewSquareSize(14), choice.spinner)
-		indicatorSlot := container.New(layout.NewCustomPaddedLayout(0, 0, 0, 6), container.NewCenter(indicator))
-		control := container.NewThemeOverride(button, toolsPickerButtonTheme{Theme: theme.Current()})
-		indicatorOverlay := container.NewBorder(nil, nil, nil, indicatorSlot, layout.NewSpacer())
-		row := container.NewStack(choice.selection, control, choice.outline, indicatorOverlay)
-		picker.Add(row)
-
+	for _, item := range items {
+		p := &page{item: item, active: item.panes[0]}
+		p.detail = container.NewStack(p.active.region)
+		body := container.New(layout.NewCustomPaddedVBoxLayout(12))
 		if len(item.modes) > 0 {
-			choice.modes = widget.NewRadioGroup(item.modes, func(mode string) {
+			p.modes = widget.NewRadioGroup(item.modes, func(mode string) {
 				for i, label := range item.modes {
-					if label == mode && choice.pane != item.panes[i] {
-						selectPane(choice, item.panes[i])
-						break
+					if label == mode && p.active != item.panes[i] {
+						item.panes[i].activate()
 					}
 				}
 			})
-			choice.modes.Horizontal, choice.modes.Required = true, true
-			choice.modes.SetSelected(item.modes[0])
+			p.modes.Horizontal, p.modes.Required = true, true
+			p.modes.SetSelected(item.modes[0])
+			body.Add(p.modes)
+		}
+		if item.title == "Installed titles" || item.title == "Save backups" || item.title == "SD card" {
+			connect := widget.NewButtonWithIcon("Connect…", theme.NavigateNextIcon(), func() { live.showConnection() })
+			connect.Importance = widget.HighImportance
+			hint := toolText("Open NXKit Companion on your Switch to use USB or Wi-Fi.")
+			offline := newSectionPanel(switchFieldAction(hint, connect))
+			body.Add(offline)
+			live.render = append(live.render, func(s switchlink.Snapshot) {
+				if s.Connected == offline.Visible() {
+					setToolVisible(offline, !s.Connected)
+					body.Refresh()
+				}
+			})
 		}
 
-		for _, pane := range item.panes {
+		title := widget.NewRichText(newPageTitleSegment(item.title))
+		var work fyne.CanvasObject
+		if p.active.viewport != nil {
+			p.scroll = p.active.viewport
+			work = container.NewBorder(switchFieldAction(title, p.active.action), nil, nil, nil, p.detail)
+		} else {
+			body.Add(p.detail)
+			p.scroll = container.NewVScroll(body)
+			header := container.NewVBox(title, item.description)
+			work = container.New(toolsWorkAreaLayout{}, header, p.scroll)
+		}
+		p.tab = container.NewTabItem(item.title, newPaddedTabContent(work))
+		pages[p.tab] = p
+		all = append(all, p.tab)
+	}
+	homebrew := slices.IndexFunc(all, func(tab *container.TabItem) bool { return tab.Text == "Inspect NRO" })
+	for _, item := range extra {
+		if item.Text == "NAND Explorer" && homebrew >= 0 {
+			all = slices.Insert(all, homebrew, item)
+		} else {
+			all = append(all, item)
+		}
+	}
+	tabs := newAppTabs(all...)
+	activity := widget.NewButtonWithIcon("Activity", theme.MenuDropDownIcon(), nil)
+	activity.IconPlacement = widget.ButtonIconTrailingText
+	activity.Importance = widget.LowImportance
+	connect := widget.NewButtonWithIcon("Connect Switch", theme.MenuDropDownIcon(), nil)
+	connect.IconPlacement = widget.ButtonIconTrailingText
+	connect.Importance = widget.LowImportance
+
+	tabs.activity.Add(activity)
+	empty := widget.NewLabel("No recent activity")
+	rows := container.NewVBox(empty)
+	tabs.bindPopover(&tabs.activityMenu, activity, tabs.activity, rows, true)
+	controls := live.connection(live.deps, tabs.connectionMenu.fit)
+	tabs.bindPopover(&tabs.connectionMenu, connect, tabs.connection, controls, false)
+	live.showConnection = tabs.openConnection
+	hardware := canvas.NewImageFromResource(switchGraphic)
+	hardware.FillMode = canvas.ImageFillContain
+	tabs.connection.Add(container.NewHBox(container.NewGridWrap(fyne.NewSize(56, 34), hardware), connect))
+	wasConnected := false
+	live.render = append(live.render, func(s switchlink.Snapshot) {
+		text := "Connect Switch"
+		if s.Connected {
+			text = s.Transport + " connected"
+		} else if s.Transport == "USB" {
+			text = "Waiting for USB"
+			if s.USBIssue != "" {
+				text = "USB issue"
+			}
+		} else if s.Paired {
+			text = "Reconnecting…"
+		} else if s.Transport != "" {
+			text = "Wi-Fi pairing…"
+		}
+		if s.Connected && !wasConnected {
+			tabs.connectionMenu.hide()
+		}
+		wasConnected = s.Connected
+		if text != connect.Text {
+			connect.SetText(text)
+			tabs.content.Refresh()
+		}
+	})
+	type entry struct {
+		pane             *fileToolPane
+		status, filename *widget.Label
+		row              *fyne.Container
+		rule             fyne.CanvasObject
+	}
+	var entries []entry
+	updateActivity := func() {
+		ordered := make([]fyne.CanvasObject, 0, len(entries)+1)
+		for _, e := range entries {
+			job := e.pane.job
+			if job == nil {
+				continue
+			}
+			if job.running() {
+				setToolVisible(e.rule, len(ordered) > 0)
+				ordered = append(ordered, e.row)
+			}
+			importance := widget.MediumImportance
+			switch job.phase {
+			case toolComplete:
+				importance = widget.SuccessImportance
+			case toolWarning:
+				importance = widget.WarningImportance
+			case toolFailed:
+				importance = widget.DangerImportance
+			case toolCanceled:
+				importance = widget.LowImportance
+			}
+			if e.status.Importance != importance {
+				e.status.Importance = importance
+				e.status.Refresh()
+			}
+			status := job.activityStatus()
+			if status == "" && job.running() {
+				status = "Running…"
+			}
+			setLabel(e.status, status)
+			setLabel(e.filename, job.inputName)
+			setToolVisible(e.filename, job.inputName != "")
+		}
+		active := len(ordered)
+		for _, e := range entries {
+			if job := e.pane.job; job != nil && !job.running() {
+				setToolVisible(e.rule, len(ordered) > 0)
+				ordered = append(ordered, e.row)
+			}
+		}
+		if len(ordered) == 0 {
+			ordered = append(ordered, empty)
+		}
+		if !slices.Equal(rows.Objects, ordered) {
+			rows.Objects = ordered
+			rows.Refresh()
+		}
+		for tab, p := range pages {
+			running := slices.ContainsFunc(p.item.panes, func(pane *fileToolPane) bool { return pane.job.running() })
+			spinner := tabs.spinners[tab]
+			if running != spinner.Visible() {
+				if running {
+					spinner.Show()
+					spinner.Start()
+				} else {
+					spinner.Stop()
+					spinner.Hide()
+				}
+			}
+		}
+		text := "Activity"
+		if active > 0 {
+			text = fmt.Sprintf("Activity (%d)", active)
+		}
+		if activity.Text != text {
+			activity.SetText(text)
+			tabs.content.Refresh()
+		}
+		if tabs.activityMenu.visible() {
+			rows.Refresh()
+			tabs.activityMenu.fit()
+		}
+	}
+	var targets []*toolDropTarget
+	activeTargets := map[*container.TabItem]*toolDropTarget{}
+	for _, tab := range all {
+		p := pages[tab]
+		if p == nil {
+			continue
+		}
+		for i, pane := range p.item.panes {
+			pane.activate = func() {
+				if p.active != pane {
+					p.active = pane
+					p.detail.Objects = []fyne.CanvasObject{pane.region}
+					if p.modes != nil {
+						p.modes.SetSelected(p.item.modes[i])
+					}
+					p.detail.Refresh()
+					p.scroll.ScrollToTop()
+				}
+				same := tabs.items[tabs.selected] == tab
+				tabs.Select(tab)
+				if same {
+					pane.refresh()
+					tabs.content.Refresh()
+				}
+			}
 			link := widget.NewButtonWithIcon(pane.title, theme.NavigateNextIcon(), nil)
 			link.OnTapped = func() {
-				restoreToolFocus(link, button)
-				selectPane(choice, pane)
+				pane.activate()
+				p.scroll.ScrollToTop()
 			}
 			link.Alignment = widget.ButtonAlignLeading
 			link.Importance = widget.LowImportance
-			filename := newPathLabel("")
-			row := container.NewBorder(nil, nil, link, nil, filename)
-			row.Hide()
-			rule := widget.NewSeparator()
-			rule.Hide()
-			activityRows.Add(rule)
-			activityRows.Add(row)
-			choice.entries = append(choice.entries, activityEntry{pane: pane, link: link, filename: filename, row: row, rule: rule})
-
+			link.IconPlacement = widget.ButtonIconTrailingText
+			filename := widget.NewLabel("")
+			filename.Truncation = fyne.TextTruncateEllipsis
+			filename.Selectable = true
+			status := toolText("")
+			status.Alignment = fyne.TextAlignTrailing
+			rule := subtleRule()
+			heading := container.NewBorder(nil, nil, link, nil, status)
+			row := container.New(layout.NewCustomPaddedVBoxLayout(0), rule, heading, filename)
+			entries = append(entries, entry{pane: pane, status: status, filename: filename, row: row, rule: rule})
 			pane.onActivity = updateActivity
-			pane.activate = func() { selectPane(choice, pane) }
 			pane.onLayout = func() {
-				if selected == choice && choice.pane == pane {
-					content.Refresh()
+				if p.active == pane {
+					p.tab.Content.Refresh()
 				}
 			}
 			pane.showFeedback = func() {
-				if selected == choice && choice.pane == pane {
-					scroll.ScrollToTop()
+				if p.active == pane {
+					p.scroll.ScrollToTop()
 				}
 			}
 		}
-
-		target := newToolDropTarget(row, func(path string) {
-			selectPane(choice, choice.pane)
-			dropOnChoice(choice, path)
-		})
-		if choice.pane.onFiles != nil {
-			target.onFiles = func(paths []string) {
-				selectPane(choice, choice.pane)
-				choice.pane.onFiles(paths)
+		target := newToolDropTarget(tabs.rows[tab], func(path string) {
+			tabs.Select(tab)
+			if p.item.drop != nil {
+				p.item.drop(p.active, path)
+			} else {
+				p.active.drop(path)
 			}
+		})
+		if p.active.onFiles != nil {
+			target.onFiles = func(paths []string) { tabs.Select(tab); p.active.onFiles(paths) }
 		}
 		target.onInvalid = func(message string) {
-			selectPane(choice, choice.pane)
-			if choice.pane.onInvalid != nil {
-				choice.pane.onInvalid(message)
+			tabs.Select(tab)
+			if p.active.onInvalid != nil {
+				p.active.onInvalid(message)
 			}
 		}
 		targets = append(targets, target)
+		body := *target
+		body.region = tab.Content
+		activeTargets[tab] = &body
 	}
-	for i, group := range groups {
-		if i > 0 {
-			picker.Add(widget.NewSeparator())
-		}
-		picker.Add(newSectionHeading(group.heading))
-		for _, item := range group.items {
-			addTool(item)
-		}
-	}
-
-	selectPane(choices[0], choices[0].pane)
-	activeTarget := newToolDropTarget(workArea, func(path string) { dropOnChoice(selected, path) })
-	activeTarget.onInvalid = func(message string) {
-		if reject := selected.pane.onInvalid; reject != nil {
-			reject(message)
+	updateActivity()
+	tabs.onChange = func(item *container.TabItem) {
+		if p := pages[item]; p != nil {
+			p.active.refresh()
 		}
 	}
+	tabs.dropOnSidebar = func(pos fyne.Position, uris []fyne.URI) { handleToolDrop(pos, uris, targets) }
 	if mainWindow != nil {
-		registerWindowDropHandler(windowDropHandlerTools, func(position fyne.Position, uris []fyne.URI) {
-			if positionInObject(position, pickerScroll) {
-				handleToolDrop(position, uris, targets)
+		registerWindowDropHandler(windowDropHandlerTools, func(pos fyne.Position, uris []fyne.URI) {
+			if tabs.rail.Visible() && positionInObject(pos, tabs.scroll) {
+				tabs.dropOnSidebar(pos, uris)
 				return
 			}
-			activeTarget.onFiles = selected.pane.onFiles
-			handleToolDrop(position, uris, []*toolDropTarget{activeTarget})
+			if tabs.page.Visible() {
+				handleToolDrop(pos, uris, []*toolDropTarget{activeTargets[tabs.items[tabs.selected]]})
+			}
 		})
 	}
-	return content
+	return tabs
 }
 
-type toolsPickerButtonTheme struct{ fyne.Theme }
-
-func (t toolsPickerButtonTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	if name == theme.ColorNameHover || name == theme.ColorNamePressed {
-		return t.Theme.Color(panelSelectionColor, variant)
-	}
-	return t.Theme.Color(name, variant)
-}
-
-func (t toolsPickerButtonTheme) Size(name fyne.ThemeSizeName) float32 {
-	if name == theme.SizeNameInputRadius {
-		return panelCornerRadius
-	}
-	return t.Theme.Size(name)
-}
+var switchGraphic = fyne.NewStaticResource("switch.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="116" height="56" viewBox="0 0 116 56">
+  <path fill="#0ebcda" d="M19 0H14C6 0 0 6 0 14V42C0 50 6 56 14 56H19Z"/>
+  <path fill="#fa4e60" d="M97 0H102C110 0 116 6 116 14V42C116 50 110 56 102 56H97Z"/>
+  <path fill="#090e15" d="M19 0h78v56H19z"/><path fill="#263544" d="M24 5h68v46H24z"/><path fill="#334756" d="M24 5h44L36 51H24z"/><g fill="#14202b"><circle cx="10" cy="17" r="5"/><circle cx="106" cy="35" r="5"/><path d="M4 33h12v4H4zM8 29h4v12H8z"/><circle cx="106" cy="11" r="2.3"/><circle cx="106" cy="23" r="2.3"/><circle cx="100" cy="17" r="2.3"/><circle cx="112" cy="17" r="2.3"/></g></svg>`))
 
 type toolsWorkAreaLayout struct{}
 
@@ -325,119 +331,4 @@ func (toolsWorkAreaLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	offset := headerHeight + theme.Padding()
 	body.Move(fyne.NewPos(0, offset))
 	body.Resize(fyne.NewSize(size.Width, max(0, size.Height-offset)))
-}
-
-// Each column can scroll independently when the window has limited height.
-type toolsWorkspaceLayout struct {
-	picker *fyne.Container
-	grid   *toolsPickerLayout
-	scroll *container.Scroll
-}
-
-func (l toolsWorkspaceLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	detail := objects[1].MinSize()
-	pickerWidth := toolsPickerGridSize(l.picker.Objects, 1).Width + 2*panelInset + toolsPickerTrailingInset
-	return fyne.NewSize(max(pickerWidth, detail.Width), 2*panelInset+toolsPaneGap+detail.Height)
-}
-
-func (l toolsWorkspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	panel, detail := objects[0], objects[1]
-	panel.Move(fyne.NewPos(0, 0))
-
-	wide := size.Width >= toolsWideLayout
-	panelWidth, heightLimit, columns := size.Width, size.Height, 1
-	if wide {
-		panelWidth = max(toolsPickerWidth, toolsPickerGridSize(l.picker.Objects, 1).Width+2*panelInset+toolsPickerTrailingInset)
-	} else {
-		columns = toolsPickerColumns(l.picker.Objects, size.Width-2*panelInset-toolsPickerTrailingInset)
-		// Leave room for the active tool and its controls below the picker.
-		heightLimit = min(heightLimit/3, toolsCompactPickerHeight)
-	}
-	gridChanged := columns != l.grid.columns
-	l.grid.columns = columns
-	panelHeight := min(toolsPickerGridSize(l.picker.Objects, columns).Height+2*panelInset, heightLimit)
-	panel.Resize(fyne.NewSize(panelWidth, panelHeight))
-	if gridChanged {
-		l.scroll.Refresh()
-	}
-
-	if wide {
-		detail.Move(fyne.NewPos(panelWidth+toolsPaneGap, 0))
-		detail.Resize(fyne.NewSize(size.Width-panelWidth-toolsPaneGap, size.Height))
-	} else {
-		detail.Move(fyne.NewPos(0, panelHeight+toolsPaneGap))
-		detail.Resize(fyne.NewSize(size.Width, max(0, size.Height-panelHeight-toolsPaneGap)))
-	}
-}
-
-type toolsPickerLayout struct {
-	columns int
-}
-
-const toolsPickerRowGap = 6
-
-func (l *toolsPickerLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	return toolsPickerGridSize(objects, l.columns)
-}
-
-func toolsPickerGridSize(objects []fyne.CanvasObject, columns int) fyne.Size {
-	var minWidth, height float32
-	for row := range toolsPickerRows(objects, columns) {
-		size := pickerCellSize(row)
-		minWidth = max(minWidth, float32(len(row))*size.Width+float32(len(row)-1)*theme.Padding())
-		height += size.Height + toolsPickerRowGap
-	}
-	return fyne.NewSize(minWidth, max(0, height-toolsPickerRowGap))
-}
-
-func (l *toolsPickerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	gap := theme.Padding()
-	y := float32(0)
-	for row := range toolsPickerRows(objects, l.columns) {
-		width := (size.Width - float32(len(row)-1)*gap) / float32(len(row))
-		height := pickerCellSize(row).Height
-		for i, object := range row {
-			object.Move(fyne.NewPos(float32(i)*(width+gap), y))
-			object.Resize(fyne.NewSize(width, height))
-		}
-		y += height + toolsPickerRowGap
-	}
-}
-
-func toolsPickerColumns(objects []fyne.CanvasObject, width float32) int {
-	for columns := 3; columns > 1; columns-- {
-		if toolsPickerGridSize(objects, columns).Width <= width {
-			return columns
-		}
-	}
-	return 1
-}
-
-func toolsPickerRows(objects []fyne.CanvasObject, columns int) iter.Seq[[]fyne.CanvasObject] {
-	return func(yield func([]fyne.CanvasObject) bool) {
-		for len(objects) > 0 {
-			count := 1
-			// Buttons are wrapped in containers. Headings and dividers take a full row.
-			if _, tool := objects[0].(*fyne.Container); tool {
-				for count < columns && count < len(objects) {
-					if _, next := objects[count].(*fyne.Container); !next {
-						break
-					}
-					count++
-				}
-			}
-			if !yield(objects[:count]) {
-				return
-			}
-			objects = objects[count:]
-		}
-	}
-}
-
-func pickerCellSize(objects []fyne.CanvasObject) fyne.Size {
-	var size fyne.Size
-	for _, object := range objects {
-		size = size.Max(object.MinSize())
-	}
-	return size
 }

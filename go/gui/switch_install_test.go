@@ -36,8 +36,8 @@ func TestCompanionVersionsAndDiscovery(t *testing.T) {
 	require.False(t, newerCompanion("1.2", "1.23"))
 	require.False(t, newerCompanion("1.23", "unknown"))
 	deps := defaultToolsTabDependencies()
-	tools, browse, install, sd := newSwitchTools(deps)
-	panes := []*fileToolPane{browse, install, sd, tools.savesPane(deps)}
+	tools, _, _, _ := newSwitchTools(deps)
+	connection := tools.connection(deps, nil)
 	s := switchlink.Snapshot{Connected: true, Paired: true, Transport: "USB", Device: switchlink.Device{Version: "1.22", FileCopy: true}}
 	render := func() {
 		tools.snapshot = s
@@ -46,33 +46,27 @@ func TestCompanionVersionsAndDiscovery(t *testing.T) {
 		}
 	}
 	render()
-	for _, p := range panes {
-		require.False(t, findVisibleButtonByText(t, p.region, "Update companion").Disabled())
-		requireTabLabelContaining(t, p.region, "1.23 available")
-	}
+	require.False(t, findVisibleButtonByText(t, connection, "Update companion").Disabled())
+	requireTabLabelContaining(t, connection, "1.23 available")
 	s.Job = switchlink.Job{ID: 1, Action: "update", State: "running", Written: 1, Total: 2}
 	render()
-	for _, p := range panes {
-		require.True(t, findVisibleButtonByText(t, p.region, "Update companion").Disabled())
-		requireTabLabelContaining(t, p.region, "Updating Companion… 50%")
-	}
+	require.True(t, findVisibleButtonByText(t, connection, "Update companion").Disabled())
+	requireTabLabelContaining(t, connection, "Updating Companion… 50%")
 	s.Job.State = "complete"
 	render()
-	for _, p := range panes {
-		requireTabLabelContaining(t, p.region, "Close and reopen")
-		require.Zero(t, visibleButtonCountByText(p.region, "Update companion"))
-	}
+	requireTabLabelContaining(t, connection, "Close and reopen")
+	require.Zero(t, visibleButtonCountByText(connection, "Update companion"))
 	s.Job = switchlink.Job{}
 	s.Device.Version = "1.23"
 	render()
-	require.Zero(t, visibleButtonCountByText(install.region, "Update companion"))
-	test.Tap(findVisibleButtonByText(t, install.region, "Details"))
+	require.Zero(t, visibleButtonCountByText(connection, "Update companion"))
+	test.Tap(findVisibleButtonByText(t, connection, "Details"))
 	render()
-	requireTabLabelContaining(t, install.region, "Companion is up to date")
-	require.NotNil(t, findVisibleButtonByText(t, install.region, "Update companion"))
+	requireTabLabelContaining(t, connection, "Companion is up to date")
+	require.NotNil(t, findVisibleButtonByText(t, connection, "Update companion"))
 	s.Device.Version = "1.24"
 	render()
-	require.Zero(t, visibleButtonCountByText(install.region, "Update companion"))
+	require.Zero(t, visibleButtonCountByText(connection, "Update companion"))
 }
 
 func TestInstallQueueDropOrderAndRecovery(t *testing.T) {
@@ -180,7 +174,7 @@ func TestSequentialInstallChecksEachFileAndPausesOnFirmwareWarning(t *testing.T)
 		tools.update()
 		applyUIUpdate(t, updates)
 	}
-	tap("Add files…")
+	test.Tap(findVisibleButtonByText(t, pane.action, "Add files…"))
 	inspect(50)
 	tap("Install 2 files")
 	require.Contains(t, request("poll", ""), "install 1 sd\nA.nsp")
@@ -226,4 +220,17 @@ func TestSequentialInstallChecksEachFileAndPausesOnFirmwareWarning(t *testing.T)
 	require.Zero(t, visibleButtonCountByText(pane.region, "Install"))
 	requireToolProgressHidden(t, pane.region)
 	require.Nil(t, pane.job)
+}
+
+func TestInstallQueueMetadata(t *testing.T) {
+	for _, tc := range []struct{ filename, title, description, art string }{
+		{"Tidal Echoes [0100111122220000][v0].nsp", "Tidal Echoes", "Base game · v0  ·  NSP", "0100111122220000"},
+		{"Tidal Echoes [0100111122220800][v65536].NSZ.00", "Tidal Echoes", "Update v65536  ·  NSZ", "0100111122220000"},
+		{"Untitled.xci", "Untitled.xci", "XCI", ""},
+	} {
+		name, description, id := installLabels(tc.filename)
+		require.Equal(t, tc.title, name)
+		require.Equal(t, tc.description, description)
+		require.Equal(t, tc.art, id)
+	}
 }
