@@ -293,12 +293,18 @@ class Companion : public Box {
                 if (i == 1 || i == 2) key(1054, center, i == 1 ? "Y" : "X");
                 continue;
             }
-            constexpr int left = 273, right = 1066, gap = 28;
-            const int detailWidth = file ? 250 : 210;
-            const auto& name = file ? current.payloads[i].name : current.computers[i].name;
-            const auto detail = file ? current.payloads[i].path.substr(5) : current.computers[i].address;
-            text(left, center, 27, name, p.text, NVG_ALIGN_LEFT, right - left - gap - detailWidth, false, true);
-            text(right, center, 22, detail, c, NVG_ALIGN_RIGHT, detailWidth, false, true);
+            if (file) {
+                text(273, center - 14, 26, current.payloads[i].name, p.text, NVG_ALIGN_LEFT, 800,
+                     false, true);
+                text(273, center + 17, 19, current.payloads[i].path.substr(5), c, NVG_ALIGN_LEFT, 800,
+                     false, true);
+            } else {
+                constexpr int left = 273, right = 1066, gap = 28, detailWidth = 210;
+                text(left, center, 27, current.computers[i].name, p.text, NVG_ALIGN_LEFT,
+                     right - left - gap - detailWidth, false, true);
+                text(right, center, 22, current.computers[i].address, c, NVG_ALIGN_RIGHT,
+                     detailWidth, false, true);
+            }
         }
         if (home) paragraph(594, 20, current.diagnostic, tone(), 2);
     }
